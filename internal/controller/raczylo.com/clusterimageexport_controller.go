@@ -251,10 +251,10 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 
 	// If there are still pending images, requeue
 	if pendingCount > 0 {
-		return ctrl.Result{Requeue: true}, nil
+		return ctrl.Result{RequeueAfter: time.Second * 30}, nil
 	}
 
-	return ctrl.Result{Requeue: true}, nil
+	return ctrl.Result{RequeueAfter: time.Second * 30}, nil
 }
 
 // updateStatusWithRetry attempts to update the status of a ClusterImageExport with retries
@@ -351,21 +351,21 @@ func (r *ClusterImageExportReconciler) handleDeletion(ctx context.Context, clust
 			}
 			if err := r.Delete(ctx, existingJob, &deleteOptions); err != nil && !errors.IsNotFound(err) {
 				l.Error(err, "Failed to delete existing cleanup job")
-				return ctrl.Result{Requeue: true}, nil
+				return ctrl.Result{RequeueAfter: time.Second * 30}, nil
 			}
 			l.Info("Successfully deleted existing cleanup job", "job", jobName)
 			// Requeue to wait for job deletion to complete
-			return ctrl.Result{Requeue: true}, nil
+			return ctrl.Result{RequeueAfter: time.Second * 30}, nil
 		} else if !errors.IsNotFound(err) {
 			// Unexpected error
 			l.Error(err, "Error checking for existing cleanup job")
-			return ctrl.Result{Requeue: true}, nil
+			return ctrl.Result{RequeueAfter: time.Second * 30}, nil
 		}
 
 		// Create new cleanup job
 		if err := r.runCleanupJob(ctx, clusterImageExport); err != nil {
 			l.Error(err, "Failed to create cleanup job")
-			return ctrl.Result{Requeue: true}, nil
+			return ctrl.Result{RequeueAfter: time.Second * 30}, nil
 		}
 
 		// Only remove finalizer after cleanup job is created successfully
