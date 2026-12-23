@@ -26,6 +26,7 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	telemetry "github.com/lukaszraczylo/oss-telemetry"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -43,6 +44,9 @@ import (
 	"github.com/lukaszraczylo/kubernetes-images-sync-operator/internal/shared"
 	// +kubebuilder:scaffold:imports
 )
+
+// Version is the release version, set at build time via ldflags.
+var Version = "dev"
 
 var (
 	scheme   = runtime.NewScheme()
@@ -196,6 +200,8 @@ func main() {
 		setupLog.Error(err, "unable to set up ready check")
 		os.Exit(1)
 	}
+
+	telemetry.Send("kubernetes-images-sync-operator", Version)
 
 	setupLog.Info("starting manager")
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
