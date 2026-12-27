@@ -141,6 +141,16 @@ spec:
                 description: ClusterImageStorageSpec defines the desired state of
                   ClusterImageStorage
                 properties:
+                  file:
+                    description: ClusterImageStorageFile configures the FILE target.
+                    properties:
+                      claimName:
+                        description: |-
+                          ClaimName names a PersistentVolumeClaim in the export's namespace. The
+                          backup and cleanup Jobs mount it and keep the archives below basePath.
+                        maxLength: 253
+                        type: string
+                    type: object
                   s3:
                     properties:
                       accessKey:
@@ -163,7 +173,10 @@ spec:
                       secretKey:
                         type: string
                       secretName:
-                        description: Defines the secret name for credentials
+                        description: |-
+                          SecretName names a Secret in the export's namespace with the keys
+                          AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. accessKey and secretKey
+                          take precedence, and useRole ignores it.
                         type: string
                       useRole:
                         type: boolean
@@ -215,6 +228,10 @@ spec:
                 properties:
                   basePath:
                     type: string
+                  claimName:
+                    description: ClaimName is the PersistentVolumeClaim of a FILE
+                      destination.
+                    type: string
                   s3:
                     description: S3Location identifies the S3 store that holds an
                       export.
@@ -245,6 +262,10 @@ spec:
                   properties:
                     basePath:
                       type: string
+                    claimName:
+                      description: ClaimName is the PersistentVolumeClaim of a FILE
+                        destination.
+                      type: string
                     s3:
                       description: S3Location identifies the S3 store that holds an
                         export.
@@ -268,6 +289,10 @@ spec:
               totalImages:
                 description: Total number of images to be exported
                 type: integer
+              warning:
+                description: Warning describes problems that the export does not fail
+                  on.
+                type: string
             type: object
         type: object
     served: true

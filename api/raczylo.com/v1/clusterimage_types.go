@@ -55,6 +55,14 @@ type ClusterImageSpec struct {
 	// S3 records the store of an S3 export. The operator fills it in.
 	// +kubebuilder:validation:Optional
 	S3 *S3Location `json:"s3,omitempty"`
+	// ClaimName is the PersistentVolumeClaim of a FILE destination.
+	// +kubebuilder:validation:Optional
+	ClaimName string `json:"claimName,omitempty"`
+	// ArchiveName replaces the archive file name, without ".tar", when another
+	// image of the export has the name that fullName gives.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Pattern=`^[^/]*$`
+	ArchiveName string `json:"archiveName,omitempty"`
 }
 
 // ClusterImageStatus defines the observed state of ClusterImage

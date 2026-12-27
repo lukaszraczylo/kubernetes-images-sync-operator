@@ -47,8 +47,19 @@ type ClusterImageStorageS3 struct {
 	// Defines the endpoint for the S3 storage
 	// If none specified - default AWS endpoint will be used
 	Endpoint string `json:"endpoint,omitempty"`
-	// Defines the secret name for credentials
+	// SecretName names a Secret in the export's namespace with the keys
+	// AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. accessKey and secretKey
+	// take precedence, and useRole ignores it.
 	SecretName string `json:"secretName,omitempty"`
+}
+
+// ClusterImageStorageFile configures the FILE target.
+type ClusterImageStorageFile struct {
+	// ClaimName names a PersistentVolumeClaim in the export's namespace. The
+	// backup and cleanup Jobs mount it and keep the archives below basePath.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Optional
+	ClaimName string `json:"claimName,omitempty"`
 }
 
 // ClusterImageStorageSpec defines the desired state of ClusterImageStorage
@@ -56,6 +67,8 @@ type ClusterImageStorageSpec struct {
 	// +kubebuilder:validation:Enum=FILE;S3
 	StorageTarget string                `json:"target"`
 	S3            ClusterImageStorageS3 `json:"s3,omitempty"`
+	// +kubebuilder:validation:Optional
+	File *ClusterImageStorageFile `json:"file,omitempty"`
 }
 
 // ClusterImageExportSpec defines the desired state of ClusterImageExport
@@ -104,11 +117,17 @@ type StorageLocation struct {
 	BasePath string `json:"basePath"`
 	// +kubebuilder:validation:Optional
 	S3 *S3Location `json:"s3,omitempty"`
+	// ClaimName is the PersistentVolumeClaim of a FILE destination.
+	// +kubebuilder:validation:Optional
+	ClaimName string `json:"claimName,omitempty"`
 }
 
 // ClusterImageExportStatus defines the observed state of ClusterImageExport
 type ClusterImageExportStatus struct {
 	Progress string `json:"progress,omitempty"`
+	// Warning describes problems that the export does not fail on.
+	// +kubebuilder:validation:Optional
+	Warning string `json:"warning,omitempty"`
 	// Total number of images to be exported
 	TotalImages int `json:"totalImages,omitempty"`
 	// Number of images that have completed export

@@ -67,6 +67,15 @@ spec:
           spec:
             description: ClusterImageSpec defines the desired state of ClusterImage
             properties:
+              archiveName:
+                description: |-
+                  ArchiveName replaces the archive file name, without ".tar", when another
+                  image of the export has the name that fullName gives.
+                pattern: ^[^/]*$
+                type: string
+              claimName:
+                description: ClaimName is the PersistentVolumeClaim of a FILE destination.
+                type: string
               exportName:
                 type: string
               exportPath:
