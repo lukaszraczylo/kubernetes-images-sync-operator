@@ -49,6 +49,9 @@ func (r *ClusterImageExportReconciler) InjectPodAnnotations(annotations map[stri
 
 const clusterImageExportFinalizer = "raczylo.com/clusterimageexport-finalizer"
 
+// exportUIDAnnotation marks the cleanup Job that belongs to one export object.
+const exportUIDAnnotation = "raczylo.com/export-uid"
+
 const cleanupJobSuffixLen = 9 // "-" and 8 hex characters
 
 //nolint:gocyclo // single reconcile state machine; splitting is out of scope
@@ -451,6 +454,24 @@ func (r *ClusterImageExportReconciler) deleteAssociatedClusterImages(ctx context
 	return nil
 }
 
+// createCleanupJob accepts an existing Job of this export. Another Job under the
+// same name does not count, so ours then gets a generated name.
+func (r *ClusterImageExportReconciler) createCleanupJob(ctx context.Context, job *batchv1.Job) error {
+	err := r.Create(ctx, job)
+	if !errors.IsAlreadyExists(err) {
+		return err
+	}
+	existing := &batchv1.Job{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(job), existing); err != nil {
+		return fmt.Errorf("failed to get the existing cleanup job: %w", err)
+	}
+	if existing.Annotations[exportUIDAnnotation] == job.Annotations[exportUIDAnnotation] {
+		return nil
+	}
+	job.GenerateName, job.Name, job.ResourceVersion = job.Name+"-", "", ""
+	return r.Create(ctx, job)
+}
+
 // cleanupCommand removes one location with the credentials of the current spec.
 func cleanupCommand(export *raczylocomv1.ClusterImageExport, location raczylocomv1.StorageLocation) string {
 	directory := shared.ShellQuote(exportDirectory(location, export.Name))
@@ -511,6 +532,8 @@ func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, cluste
 		mergedAnnotations[k] = v
 	}
 
+	mergedAnnotations[exportUIDAnnotation] = string(clusterImageExport.UID)
+
 	// Set up environment variables for AWS configuration
 	envVars := []corev1.EnvVar{}
 	if clusterImageExport.Spec.Storage.StorageTarget == shared.STORAGE_S3 {
@@ -541,8 +564,7 @@ func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, cluste
 
 	cleanupJob := shared.CreateJob(jobParams, func(raczylocomv1.ClusterImageExport) []string { return nil })
 
-	// An existing job was created by an earlier pass for this same export.
-	if err := r.Create(ctx, cleanupJob); err != nil && !errors.IsAlreadyExists(err) {
+	if err := r.createCleanupJob(ctx, cleanupJob); err != nil {
 		l.Error(err, "Failed to create cleanup job")
 		return err
 	}

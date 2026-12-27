@@ -123,3 +123,40 @@ func (s *ControllerTestSuite) TestClusterImageExport_CleanupJobPerExportInstance
 	assert.Len(s.T(), s.jobs(c), 2)
 	s.assertExportGone(c, second)
 }
+
+func (s *ControllerTestSuite) TestClusterImageExport_ForeignCleanupJobDoesNotSkipCleanup() {
+	export := s.deletingExport("victim")
+	planted := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: cleanupJobName(export), Namespace: testNamespace}}
+	c := s.newFakeClient(export, planted)
+	r := &ClusterImageExportReconciler{Client: c, Scheme: s.scheme}
+
+	_, err := r.Reconcile(s.ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(export)})
+	require.NoError(s.T(), err)
+
+	jobs := s.jobs(c)
+	require.Len(s.T(), jobs, 2)
+	for _, job := range jobs {
+		assert.LessOrEqual(s.T(), len(job.Name), 63)
+		if job.Name != planted.Name {
+			assert.Equal(s.T(), string(export.UID), job.Annotations[exportUIDAnnotation])
+		}
+	}
+	s.assertExportGone(c, export)
+}
+
+// Spec edits and upgrades change the args, so ownership must not depend on them.
+func (s *ControllerTestSuite) TestClusterImageExport_OwnCleanupJobWithOtherArgsIsKept() {
+	export := s.deletingExport("upgraded")
+	earlier := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Name: cleanupJobName(export), Namespace: testNamespace,
+		Annotations: map[string]string{exportUIDAnnotation: string(export.UID)},
+	}}
+	c := s.newFakeClient(export, earlier)
+	r := &ClusterImageExportReconciler{Client: c, Scheme: s.scheme}
+
+	_, err := r.Reconcile(s.ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(export)})
+	require.NoError(s.T(), err)
+
+	assert.Len(s.T(), s.jobs(c), 1)
+	s.assertExportGone(c, export)
+}
