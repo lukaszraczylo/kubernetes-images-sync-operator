@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -47,6 +48,8 @@ func (r *ClusterImageExportReconciler) InjectPodAnnotations(annotations map[stri
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;update;patch;delete
 
 const clusterImageExportFinalizer = "raczylo.com/clusterimageexport-finalizer"
+
+const cleanupJobSuffixLen = 9 // "-" and 8 hex characters
 
 //nolint:gocyclo // single reconcile state machine; splitting is out of scope
 func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -394,34 +397,6 @@ func (r *ClusterImageExportReconciler) handleDeletion(ctx context.Context, clust
 			// Continue with deletion even if cleanup fails
 		}
 
-		// Create or recreate cleanup job
-		jobName := "cleanup-" + shared.NormalizeImageName(clusterImageExport.Name)
-		existingJob := &batchv1.Job{}
-		err := r.Get(ctx, client.ObjectKey{
-			Namespace: clusterImageExport.Namespace,
-			Name:      jobName,
-		}, existingJob)
-
-		if err == nil {
-			// Job exists, delete it first
-			deletePolicy := metav1.DeletePropagationForeground
-			deleteOptions := client.DeleteOptions{
-				PropagationPolicy: &deletePolicy,
-			}
-			if err := r.Delete(ctx, existingJob, &deleteOptions); err != nil && !errors.IsNotFound(err) {
-				l.Error(err, "Failed to delete existing cleanup job")
-				return ctrl.Result{RequeueAfter: time.Second * 30}, nil
-			}
-			l.Info("Successfully deleted existing cleanup job", "job", jobName)
-			// Requeue to wait for job deletion to complete
-			return ctrl.Result{RequeueAfter: time.Second * 30}, nil
-		} else if !errors.IsNotFound(err) {
-			// Unexpected error
-			l.Error(err, "Error checking for existing cleanup job")
-			return ctrl.Result{RequeueAfter: time.Second * 30}, nil
-		}
-
-		// Create new cleanup job
 		if err := r.runCleanupJob(ctx, clusterImageExport); err != nil {
 			l.Error(err, "Failed to create cleanup job")
 			return ctrl.Result{RequeueAfter: time.Second * 30}, nil
@@ -462,10 +437,19 @@ func (r *ClusterImageExportReconciler) deleteAssociatedClusterImages(ctx context
 	return nil
 }
 
+// cleanupJobName is unique per export instance and fits the 63 character job-name label.
+func cleanupJobName(export *raczylocomv1.ClusterImageExport) string {
+	// #nosec G401 - MD5 used for non-cryptographic unique identifier generation, not security
+	suffix := fmt.Sprintf("-%x", md5.Sum([]byte(export.UID)))[:cleanupJobSuffixLen]
+	prefix := "cleanup-" + shared.NormalizeImageName(export.Name)
+	if limit := validation.DNS1123LabelMaxLength - cleanupJobSuffixLen; len(prefix) > limit {
+		prefix = strings.TrimRight(prefix[:limit], "-.")
+	}
+	return prefix + suffix
+}
+
 func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, clusterImageExport *raczylocomv1.ClusterImageExport) error {
 	l := log.FromContext(ctx)
-	normalisedImageName := "cleanup-" + shared.NormalizeImageName(clusterImageExport.Name)
-
 	defaultCommands := []string{}
 
 	switch clusterImageExport.Spec.Storage.StorageTarget {
@@ -517,7 +501,7 @@ func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, cluste
 	}
 
 	jobParams := shared.JobParams{
-		Name:                    normalisedImageName,
+		Name:                    cleanupJobName(clusterImageExport),
 		Namespace:               clusterImageExport.Namespace,
 		Image:                   shared.BACKUP_JOB_IMAGE,
 		Commands:                defaultCommands,
@@ -531,8 +515,8 @@ func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, cluste
 
 	cleanupJob := shared.CreateJob(jobParams, func(raczylocomv1.ClusterImageExport) []string { return nil })
 
-	// Try to create the cleanup job
-	if err := r.Create(ctx, cleanupJob); err != nil {
+	// An existing job was created by an earlier pass for this same export.
+	if err := r.Create(ctx, cleanupJob); err != nil && !errors.IsAlreadyExists(err) {
 		l.Error(err, "Failed to create cleanup job")
 		return err
 	}
