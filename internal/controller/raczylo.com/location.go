@@ -19,8 +19,13 @@ import (
 
 func exportLocation(export *raczylocomv1.ClusterImageExport) raczylocomv1.StorageLocation {
 	location := raczylocomv1.StorageLocation{Target: export.Spec.Storage.StorageTarget, BasePath: export.Spec.BasePath}
-	if location.Target == shared.STORAGE_S3 {
-		location.S3 = s3Location(export)
+	if location.Target != shared.STORAGE_S3 {
+		return location
+	}
+	location.S3 = s3Location(export)
+	// Without "/" the path extends the bucket name. Older exports keep that, as their data is there.
+	if export.Status.CleanupEligible && !strings.HasPrefix(location.BasePath, "/") {
+		location.BasePath = "/" + location.BasePath
 	}
 	return location
 }

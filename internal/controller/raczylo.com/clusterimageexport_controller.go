@@ -70,6 +70,15 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return r.handleDeletion(ctx, clusterImageExport)
 	}
 
+	// Set before any location is recorded, because the location depends on it.
+	if clusterImageExport.Status.Progress == "" && !clusterImageExport.Status.CleanupEligible {
+		if err := r.recordStatus(ctx, clusterImageExport, func(status *raczylocomv1.ClusterImageExportStatus) {
+			status.CleanupEligible = true
+		}); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	// Runs before TTL and before any child is replaced.
 	children, err := r.exportChildren(ctx, clusterImageExport)
 	if err != nil {
@@ -169,13 +178,11 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if err := r.updateStatusWithRetry(ctx, clusterImageExport, func(export *raczylocomv1.ClusterImageExport) error {
 		if export.Status.Progress == "" {
 			export.Status.Progress = shared.STATUS_PENDING
-			export.Status.CleanupEligible = true
 		}
 		if export.Status.Progress == shared.STATUS_PENDING {
 			export.Status.Progress = shared.STATUS_RUNNING
 		}
 		export.Status.TotalImages = totalImages
-		clusterImageExport.Status.CleanupEligible = export.Status.CleanupEligible
 		return nil
 	}); err != nil {
 		l.Error(err, "unable to update ClusterImageExport status")
@@ -232,7 +239,7 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 				ImageNamespace:   image.ImageNamespace,
 				Storage:          clusterImageExport.Spec.Storage.StorageTarget,
 				ExportName:       clusterImageExport.Name,
-				ExportPath:       clusterImageExport.Spec.BasePath,
+				ExportPath:       exportLocation(clusterImageExport).BasePath,
 				JobAnnotations:   clusterImageExport.Spec.JobAnnotations,
 				ImagePullSecrets: clusterImageExport.Spec.ImagePullSecrets,
 				S3:               exportLocation(clusterImageExport).S3,

@@ -172,6 +172,7 @@ Read these before you upgrade from a release that does not have this section.
 * **Images that another export depends on stay in storage.** Earlier releases marked an image `PRESENT` if any export had it, so only one export holds the archive. The operator sets `status.keepImages` on that export. TTL and retention do not delete it. If you delete it by hand, its images stay in storage.
 * **The default worker image changes.** Earlier charts set `workerImage` to `0.5.54`. The default is now the worker of the chart release. A `workerImage` that you set yourself stays. With `helm upgrade --reuse-values`, set `controllerManager.manager.env.workerImage=""`.
 * **`helm uninstall` keeps the CRDs.** Your `ClusterImageExport` and `ClusterImage` objects stay. Delete the objects and then the CRDs by hand if you want them gone.
+* **An S3 `basePath` without a leading `/`.** Earlier releases appended it to the bucket name, so `basePath: backups` with bucket `b` wrote to bucket `bbackups`. A new export writes to `b/backups`. An older export keeps the old location.
 * **One export does not skip images of another export.** Each export now writes a complete copy, so storage use can grow.
 * **A change of destination exports the images again.** See [Changing the destination](#changing-the-destination).
 * **A `FILE` `basePath` that starts with `s3://` is a local path.** The worker does not send it to S3.

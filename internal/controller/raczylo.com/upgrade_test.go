@@ -226,3 +226,26 @@ func (s *ControllerTestSuite) TestClusterImageExport_FailedImageDoesNotStopOther
 	require.NoError(s.T(), c.List(s.ctx, children))
 	assert.Len(s.T(), children.Items, 2)
 }
+
+func (s *ControllerTestSuite) TestClusterImageExport_RelativeBasePathStaysInBucket() {
+	for progress, want := range map[string]string{"": "/backups", shared.STATUS_RUNNING: "backups"} {
+		s.Run("progress "+progress, func() {
+			export := s.upgradeExport("exp", progress, func(e *raczylocomv1.ClusterImageExport) {
+				e.Spec.BasePath = "backups"
+				e.Spec.AdditionalImages = []string{"nginx:1"}
+			})
+			c := s.newFakeClient(export)
+			s.reconcileExport(c, export)
+			s.reconcileExport(c, export)
+
+			children := &raczylocomv1.ClusterImageList{}
+			require.NoError(s.T(), c.List(s.ctx, children))
+			require.Len(s.T(), children.Items, 1)
+			assert.Equal(s.T(), want, children.Items[0].Spec.ExportPath)
+
+			got := &raczylocomv1.ClusterImageExport{}
+			require.NoError(s.T(), c.Get(s.ctx, client.ObjectKeyFromObject(export), got))
+			assert.Empty(s.T(), got.Status.PreviousLocations)
+		})
+	}
+}
