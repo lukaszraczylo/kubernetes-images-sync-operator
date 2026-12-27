@@ -109,7 +109,7 @@ spec:
 
 ### Retention-based cleanup
 
-Keep only the last N successful/failed exports per base path:
+Keep only the last N successful/failed exports of one backup set. A set is all exports in a namespace with the same `basePath`, storage target and S3 bucket. An export without a `retention` block is also part of the set. A `retention` block without `maxSuccessful` means 3, and without `maxFailed` means 1.
 
 ```yaml
 apiVersion: raczylo.com/v1
@@ -164,7 +164,8 @@ spec:
 
 Read these before you upgrade from a release that does not have this section.
 
-* **TTL and retention can now delete exports.** Earlier chart CRDs did not have `ttlDaysAfterFinished`, `retention` or `status.completedAt`, so the API server removed them. The settings take effect when you apply your manifests again. A deleted export also deletes its images in storage.
+* **TTL and retention apply only to new exports.** An export from the earlier release never gets `status.completedAt` from the upgrade, so TTL and retention do not delete it. Delete it by hand. An export that already has `status.completedAt` keeps its TTL and retention.
+* **Images that another export depends on stay in storage.** Earlier releases marked an image `PRESENT` if any export had it, so only one export holds the archive. The operator sets `status.keepImages` on that export. TTL and retention do not delete it. If you delete it by hand, its images stay in storage.
 * **One export does not skip images of another export.** Each export now writes a complete copy, so storage use can grow.
 * **A change of destination exports the images again.** See [Changing the destination](#changing-the-destination).
 * **A `FILE` `basePath` that starts with `s3://` is a local path.** The worker does not send it to S3.

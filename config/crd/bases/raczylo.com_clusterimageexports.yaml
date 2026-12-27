@@ -196,6 +196,10 @@ spec:
           status:
             description: ClusterImageExportStatus defines the observed state of ClusterImageExport
             properties:
+              cleanupEligible:
+                description: CleanupEligible marks an export that TTL and retention
+                  can expire once it completes.
+                type: boolean
               completedAt:
                 description: CompletedAt is the timestamp when the export completed
                   (SUCCESS or FAILED)
@@ -227,6 +231,10 @@ spec:
                 - basePath
                 - target
                 type: object
+              keepImages:
+                description: KeepImages marks an export whose images other exports
+                  depend on.
+                type: boolean
               previousLocations:
                 description: PreviousLocations lists earlier destinations. Their images
                   stay until the export is deleted.

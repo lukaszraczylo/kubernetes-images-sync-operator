@@ -136,6 +136,7 @@ func (s *ControllerTestSuite) TestClusterImageExport_CleansLocationOfUnsyncedChi
 	child := s.createClusterImage("child", "unsynced", func(ci *raczylocomv1.ClusterImage) {
 		ci.Spec.ExportPath = "/old"
 		ci.OwnerReferences = []metav1.OwnerReference{{UID: "test-uid-export", Controller: ptr.To(true)}}
+		ci.Status.Progress = shared.STATUS_RUNNING
 	})
 
 	assert.Contains(s.T(), s.cleanupScript(export, child), "'s3://test-bucket/old/unsynced/'")

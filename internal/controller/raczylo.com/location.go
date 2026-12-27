@@ -128,6 +128,10 @@ func (r *ClusterImageExportReconciler) rememberLocations(ctx context.Context, ex
 		// An export from an older version: only its children show an earlier path.
 		// The store always comes from the spec, never from a child.
 		for _, child := range children {
+			// Anyone who creates a ClusterImage can forge its owner, but needs more rights for its status.
+			if child.Status.Progress == "" || child.Status.Progress == shared.STATUS_PENDING {
+				continue
+			}
 			location := raczylocomv1.StorageLocation{Target: child.Spec.Storage, BasePath: child.Spec.ExportPath}
 			if location.Target == shared.STORAGE_S3 {
 				location.S3 = s3Location(export)
@@ -138,12 +142,17 @@ func (r *ClusterImageExportReconciler) rememberLocations(ctx context.Context, ex
 		}
 	}
 
-	record := func(status *raczylocomv1.ClusterImageExportStatus) {
+	return r.recordStatus(ctx, export, func(status *raczylocomv1.ClusterImageExportStatus) {
 		status.CurrentLocation = current.DeepCopy()
 		for _, location := range former {
 			status.PreviousLocations = appendNew(status.PreviousLocations, location)
 		}
-	}
+	})
+}
+
+// recordStatus applies record to the stored status and to the caller's copy,
+// which cleanup reads in the same pass.
+func (r *ClusterImageExportReconciler) recordStatus(ctx context.Context, export *raczylocomv1.ClusterImageExport, record func(*raczylocomv1.ClusterImageExportStatus)) error {
 	var read string
 	var written *raczylocomv1.ClusterImageExport
 	if err := r.updateStatusWithRetry(ctx, export, func(latest *raczylocomv1.ClusterImageExport) error {
@@ -154,7 +163,6 @@ func (r *ClusterImageExportReconciler) rememberLocations(ctx context.Context, ex
 		// A stale read of a deleted export leaves nothing to record.
 		return client.IgnoreNotFound(err)
 	}
-	// The caller's copy also needs them: cleanup reads it in the same pass.
 	record(&export.Status)
 	// Without a concurrent change, the caller can still update its copy.
 	if read == export.ResourceVersion {
@@ -163,8 +171,53 @@ func (r *ClusterImageExportReconciler) rememberLocations(ctx context.Context, ex
 	return nil
 }
 
+func sameBackupSet(a, b *raczylocomv1.ClusterImageExport) bool {
+	first, second := exportLocation(a), exportLocation(b)
+	if first.Target != second.Target || first.BasePath != second.BasePath {
+		return false
+	}
+	return first.S3 == nil || first.S3.Bucket == second.S3.Bucket
+}
+
+// recordDependents marks an export that holds the only copy of another export's
+// image: older releases marked an image PRESENT if any export had it.
+func (r *ClusterImageExportReconciler) recordDependents(ctx context.Context, export *raczylocomv1.ClusterImageExport, children []raczylocomv1.ClusterImage) error {
+	if export.Status.KeepImages || export.Status.CleanupEligible {
+		return nil
+	}
+	held := map[string]bool{}
+	for _, child := range children {
+		if child.Status.Progress != shared.STATUS_PRESENT {
+			held[child.Spec.FullName] = true
+		}
+	}
+	if len(held) == 0 {
+		return nil
+	}
+	all := &raczylocomv1.ClusterImageList{}
+	if err := r.List(ctx, all); err != nil {
+		return fmt.Errorf("failed to list ClusterImages: %w", err)
+	}
+	if !slices.ContainsFunc(all.Items, func(other raczylocomv1.ClusterImage) bool {
+		return other.Status.Progress == shared.STATUS_PRESENT && held[other.Spec.FullName] && !metav1.IsControlledBy(&other, export)
+	}) {
+		return nil
+	}
+	return r.recordStatus(ctx, export, func(status *raczylocomv1.ClusterImageExportStatus) {
+		status.KeepImages = true
+	})
+}
+
 // removableLocations returns the recorded locations that no other export uses.
 func (r *ClusterImageExportReconciler) removableLocations(ctx context.Context, export *raczylocomv1.ClusterImageExport) ([]raczylocomv1.StorageLocation, error) {
+	if export.Status.KeepImages {
+		for _, location := range recordedLocations(export) {
+			log.FromContext(ctx).Info("Keeping images that another export skipped and depends on",
+				"directory", exportDirectory(location, export.Name))
+		}
+		return nil, nil
+	}
+
 	others := &raczylocomv1.ClusterImageExportList{}
 	if err := r.List(ctx, others); err != nil {
 		return nil, fmt.Errorf("failed to list ClusterImageExports: %w", err)

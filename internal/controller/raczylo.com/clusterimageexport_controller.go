@@ -69,6 +69,15 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return r.handleDeletion(ctx, clusterImageExport)
 	}
 
+	// Runs before TTL and before any child is replaced.
+	children, err := r.exportChildren(ctx, clusterImageExport)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.recordDependents(ctx, clusterImageExport, children); err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to record dependent exports: %w", err)
+	}
+
 	// Check if this export should be deleted by TTL
 	if r.shouldDeleteByTTL(clusterImageExport) {
 		l.Info("Deleting export due to TTL expiration",
@@ -134,16 +143,38 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 	}
 
+	// Include creation timestamp in the hash to differentiate between exports with the same name
+	childName := func(image shared.Container) string {
+		// #nosec G401 - MD5 used for non-cryptographic unique identifier generation, not security
+		return fmt.Sprintf("%x", md5.Sum([]byte(clusterImageExport.Name+image.Image+image.Tag+image.Sha+
+			clusterImageExport.Annotations["export.raczylo.com/creation-timestamp"])))[:14]
+	}
+
+	// Two list entries can share a child, and a child can outlive its workload.
+	children, err = r.exportChildren(ctx, clusterImageExport)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	names := map[string]struct{}{}
+	for _, image := range fullImagesList.Containers {
+		names[childName(image)] = struct{}{}
+	}
+	for _, child := range children {
+		names[child.Name] = struct{}{}
+	}
+
 	// Update total image count and status
-	totalImages := len(fullImagesList.Containers)
+	totalImages := len(names)
 	if err := r.updateStatusWithRetry(ctx, clusterImageExport, func(export *raczylocomv1.ClusterImageExport) error {
 		if export.Status.Progress == "" {
 			export.Status.Progress = shared.STATUS_PENDING
+			export.Status.CleanupEligible = true
 		}
 		if export.Status.Progress == shared.STATUS_PENDING {
 			export.Status.Progress = shared.STATUS_RUNNING
 		}
 		export.Status.TotalImages = totalImages
+		clusterImageExport.Status.CleanupEligible = export.Status.CleanupEligible
 		return nil
 	}); err != nil {
 		l.Error(err, "unable to update ClusterImageExport status")
@@ -151,10 +182,7 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 
 	for _, image := range fullImagesList.Containers {
-		// Include creation timestamp in the hash to differentiate between exports with the same name
-		// #nosec G401 - MD5 used for non-cryptographic unique identifier generation, not security
-		nameHash := fmt.Sprintf("%x", md5.Sum([]byte(clusterImageExport.Name+image.Image+image.Tag+image.Sha+
-			clusterImageExport.Annotations["export.raczylo.com/creation-timestamp"])))[:14]
+		nameHash := childName(image)
 
 		// Check if the ClusterImage already exists
 		clusterImage := &raczylocomv1.ClusterImage{}
@@ -169,7 +197,10 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 					l.Error(err, "unable to update ClusterImageExport status to FAILED")
 					return ctrl.Result{}, err
 				}
-				return ctrl.Result{}, nil
+				// Exports from older releases stop here, as before.
+				if !clusterImageExport.Status.CleanupEligible {
+					return ctrl.Result{}, nil
+				}
 			}
 			continue
 		} else if !errors.IsNotFound(err) {
@@ -218,7 +249,7 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 	failedCount := 0
 	pendingCount := 0
 	// Any ClusterImage can name an export; only its own count.
-	children, err := r.exportChildren(ctx, clusterImageExport)
+	children, err = r.exportChildren(ctx, clusterImageExport)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -245,8 +276,8 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 			} else {
 				export.Status.Progress = shared.STATUS_SUCCESS
 			}
-			// Set CompletedAt timestamp when export completes
-			if export.Status.CompletedAt == nil {
+			// TTL and retention start here, so an export from an older release never gets it.
+			if export.Status.CompletedAt == nil && export.Status.CleanupEligible {
 				now := metav1.Now()
 				export.Status.CompletedAt = &now
 			}
@@ -322,6 +353,7 @@ func (r *ClusterImageExportReconciler) syncClusterImages(ctx context.Context, ex
 	return true, r.updateStatusWithRetry(ctx, export, func(latest *raczylocomv1.ClusterImageExport) error {
 		latest.Status.Progress = shared.STATUS_RUNNING
 		latest.Status.CompletedImages = 0
+		latest.Status.CleanupEligible = latest.Status.CleanupEligible || latest.Status.CompletedAt != nil
 		latest.Status.CompletedAt = nil
 		return nil
 	})
@@ -405,6 +437,10 @@ func (r *ClusterImageExportReconciler) handleDeletion(ctx context.Context, clust
 		}
 		if err := r.rememberLocations(ctx, clusterImageExport, children); err != nil {
 			return ctrl.Result{}, fmt.Errorf("failed to record previous locations: %w", err)
+		}
+		// Recorded before the children go, or a retry would not see the dependents.
+		if err := r.recordDependents(ctx, clusterImageExport, children); err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to record dependent exports: %w", err)
 		}
 
 		// Delete all associated ClusterImages first
@@ -587,7 +623,7 @@ func (r *ClusterImageExportReconciler) shouldDeleteByTTL(clusterImageExport *rac
 	}
 
 	// Check if CompletedAt is set
-	if clusterImageExport.Status.CompletedAt == nil {
+	if clusterImageExport.Status.CompletedAt == nil || clusterImageExport.Status.KeepImages {
 		return false
 	}
 
@@ -603,7 +639,7 @@ func (r *ClusterImageExportReconciler) cleanupByRetention(ctx context.Context, c
 	l := log.FromContext(ctx)
 
 	// Check if retention policy is configured
-	if clusterImageExport.Spec.Retention == nil {
+	if clusterImageExport.Spec.Retention == nil || clusterImageExport.Status.CompletedAt == nil {
 		return nil
 	}
 
@@ -617,8 +653,11 @@ func (r *ClusterImageExportReconciler) cleanupByRetention(ctx context.Context, c
 	var successfulExports, failedExports []*raczylocomv1.ClusterImageExport
 	for i := range exportList.Items {
 		export := &exportList.Items[i]
-		// Skip exports that don't have the same base path (different backup sets)
-		if export.Spec.BasePath != clusterImageExport.Spec.BasePath {
+		// Another path, target or bucket is another backup set.
+		if !sameBackupSet(export, clusterImageExport) {
+			continue
+		}
+		if export.Status.CompletedAt == nil || export.Status.KeepImages || !export.DeletionTimestamp.IsZero() {
 			continue
 		}
 		// Skip exports that are still running
