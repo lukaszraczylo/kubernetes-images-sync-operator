@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -32,6 +33,46 @@ func TestDeleteFromS3(t *testing.T) {
 
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("error = %v, want error %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestAssumeRoleARN(t *testing.T) {
+	const arn = "arn:aws:iam::210987654321:role/backup"
+	cases := map[string]struct{ role, want string }{
+		"full ARN":  {arn, arn},
+		"role name": {"backup", "arn:aws:iam::123456789012:role/backup"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var assumed string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/xml")
+				if r.FormValue("Action") == "GetCallerIdentity" {
+					_, _ = w.Write([]byte(`<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`))
+					return
+				}
+				assumed = r.FormValue("RoleArn")
+				_, _ = w.Write([]byte(`<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>a</AccessKeyId><SecretAccessKey>b</SecretAccessKey><SessionToken>c</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`))
+			}))
+			t.Cleanup(server.Close)
+			t.Setenv("AWS_ENDPOINT_URL_STS", server.URL)
+			t.Setenv("AWS_ACCESS_KEY_ID", "key")
+			t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+			region, awsAccessKeyID, awsSecretKey, useRole, roleName = "us-east-1", "", "", true, tc.role
+			t.Cleanup(func() { useRole, roleName = false, "" })
+
+			client, err := getS3Client(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Options().Credentials.Retrieve(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+
+			if assumed != tc.want {
+				t.Fatalf("assumed role %q, want %q", assumed, tc.want)
 			}
 		})
 	}

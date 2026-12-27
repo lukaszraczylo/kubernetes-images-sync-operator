@@ -180,13 +180,15 @@ func getS3Client(ctx context.Context) (*s3.Client, error) {
 		fmt.Printf("Attempting to assume role: %s\n", roleName)
 		stsClient := sts.NewFromConfig(cfg)
 
-		// Get account ID for role ARN
-		identity, err := stsClient.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
-		if err != nil {
-			return nil, fmt.Errorf("failed to get caller identity: %w", err)
+		// spec.s3.roleARN holds a full ARN or a role name of the current account.
+		roleARN := roleName
+		if !strings.HasPrefix(roleARN, "arn:") {
+			identity, err := stsClient.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
+			if err != nil {
+				return nil, fmt.Errorf("failed to get caller identity: %w", err)
+			}
+			roleARN = fmt.Sprintf("arn:aws:iam::%s:role/%s", *identity.Account, roleName)
 		}
-
-		roleARN := fmt.Sprintf("arn:aws:iam::%s:role/%s", *identity.Account, roleName)
 		cfg.Credentials = stscreds.NewAssumeRoleProvider(stsClient, roleARN)
 	} else if useCurrentRole {
 		// Use current role (default credential chain handles this)
