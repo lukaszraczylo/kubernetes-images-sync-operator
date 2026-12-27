@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -30,9 +29,8 @@ type ClusterImageReconciler struct {
 	client.Client
 	Scheme          *runtime.Scheme
 	MaxParallelJobs int
-	ActiveJobs      int
-	activeJobsMu    sync.Mutex // protects ActiveJobs counter
 	KubeClient      *kubernetes.Clientset
+	jobReader       client.Reader // uncached, so a Job just created counts
 }
 
 // +kubebuilder:rbac:groups=raczylo.com,resources=*,verbs=get;list;watch;create;update;patch;delete
@@ -84,11 +82,14 @@ func (r *ClusterImageReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	// If we've reached the maximum number of parallel jobs, requeue
-	r.activeJobsMu.Lock()
-	activeJobs := r.ActiveJobs
-	r.activeJobsMu.Unlock()
-	if activeJobs >= r.MaxParallelJobs && clusterImage.Status.Progress == shared.STATUS_PENDING {
-		return ctrl.Result{RequeueAfter: time.Second * 30}, nil
+	if clusterImage.Status.Progress == shared.STATUS_PENDING {
+		active, err := r.activeBackupJobs(ctx, clusterImage)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if active >= r.MaxParallelJobs {
+			return ctrl.Result{RequeueAfter: time.Second * 30}, nil
+		}
 	}
 
 	// Process the ClusterImage based on its current status
@@ -157,11 +158,6 @@ func (r *ClusterImageReconciler) handlePendingClusterImage(ctx context.Context, 
 		return ctrl.Result{}, err
 	}
 
-	// Increment the active jobs count
-	r.activeJobsMu.Lock()
-	r.ActiveJobs++
-	r.activeJobsMu.Unlock()
-
 	return ctrl.Result{RequeueAfter: time.Second * 30}, nil
 }
 
@@ -226,9 +222,6 @@ func (r *ClusterImageReconciler) handleRunningClusterImage(ctx context.Context, 
 		}
 
 		latest.Status.Progress = shared.STATUS_SUCCESS
-		r.activeJobsMu.Lock()
-		r.ActiveJobs--
-		r.activeJobsMu.Unlock()
 		// Update the status before cleaning up the job
 		if err := r.Status().Update(ctx, latest); err != nil {
 			if errors.IsConflict(err) {
@@ -243,9 +236,6 @@ func (r *ClusterImageReconciler) handleRunningClusterImage(ctx context.Context, 
 			return ctrl.Result{}, err
 		}
 	} else if existingJob.Status.Failed > 0 {
-		r.activeJobsMu.Lock()
-		r.ActiveJobs--
-		r.activeJobsMu.Unlock()
 		if clusterImage.Status.RetryCount < 3 {
 			// Cleanup the failed job before retrying
 			if err := r.cleanupJobAndPods(ctx, existingJob); err != nil {
@@ -415,8 +405,18 @@ func (r *ClusterImageReconciler) createBackupJob(ctx context.Context, clusterIma
 
 	backupJob := shared.CreateJob(jobParams, func(raczylocomv1.ClusterImageExport) []string { return nil })
 
+	// The Job can exist already when the status update after its creation failed.
 	if err := r.Create(ctx, backupJob); err != nil {
-		return err
+		if !errors.IsAlreadyExists(err) {
+			return err
+		}
+		existing := &v1batch.Job{}
+		if getErr := r.Get(ctx, client.ObjectKeyFromObject(backupJob), existing); getErr != nil {
+			return getErr
+		}
+		if !metav1.IsControlledBy(existing, clusterImage) {
+			return err
+		}
 	}
 
 	clusterImage.Status.Progress = shared.STATUS_RUNNING
@@ -541,9 +541,9 @@ func (r *ClusterImageReconciler) handleJobRestarts(ctx context.Context, job *v1b
 					return fmt.Errorf("failed to update status to FAILED: %w", err)
 				}
 
-				// Cleanup all related resources
-				if err := r.removeAllJobsAndContainers(ctx, clusterImage.Namespace); err != nil {
-					return fmt.Errorf("failed to cleanup resources: %w", err)
+				// Only this image's Job: other images and cleanup Jobs keep running.
+				if err := r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationForeground)); client.IgnoreNotFound(err) != nil {
+					return fmt.Errorf("failed to delete job: %w", err)
 				}
 			} else {
 				// Still have retries left
@@ -571,25 +571,37 @@ func (r *ClusterImageReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return fmt.Errorf("unable to create Kubernetes client: %w", err)
 	}
+	r.jobReader = mgr.GetAPIReader()
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&raczylocomv1.ClusterImage{}).
 		Owns(&v1batch.Job{}).
 		Complete(r)
 }
-func (r *ClusterImageReconciler) removeAllJobsAndContainers(ctx context.Context, namespace string) error {
-	jobList := &v1batch.JobList{}
-	if err := r.List(ctx, jobList, client.InNamespace(namespace), client.MatchingLabels{"app": "image-export"}); err != nil {
-		return err
+
+// activeBackupJobs counts unfinished backup Jobs of all images except self.
+func (r *ClusterImageReconciler) activeBackupJobs(ctx context.Context, self *raczylocomv1.ClusterImage) (int, error) {
+	reader := r.jobReader
+	if reader == nil {
+		reader = r.Client
+	}
+	jobs := &v1batch.JobList{}
+	if err := reader.List(ctx, jobs, client.MatchingLabels{shared.LABEL_APP: "image-export"}); err != nil {
+		return 0, fmt.Errorf("failed to list backup jobs: %w", err)
 	}
 
-	for _, job := range jobList.Items {
-		if err := r.Delete(ctx, &job, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil && !errors.IsNotFound(err) {
-			return err
+	active := 0
+	for i := range jobs.Items {
+		job := &jobs.Items[i]
+		owner := metav1.GetControllerOf(job)
+		if owner == nil || owner.Kind != "ClusterImage" || owner.UID == self.UID {
+			continue
+		}
+		if job.DeletionTimestamp.IsZero() && job.Status.Succeeded == 0 && job.Status.Failed == 0 {
+			active++
 		}
 	}
-
-	return nil
+	return active, nil
 }
 
 // checkImageExists reports whether this export already wrote the image to the same destination.

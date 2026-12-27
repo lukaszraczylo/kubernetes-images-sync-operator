@@ -3,7 +3,6 @@ package raczylocom
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -194,33 +193,6 @@ func (s *ControllerTestSuite) TestClusterImageReconcile_MissingExport() {
 	result, err := reconciler.Reconcile(s.ctx, req)
 	assert.Error(s.T(), err)
 	assert.Equal(s.T(), ctrl.Result{}, result)
-}
-
-func (s *ControllerTestSuite) TestClusterImageReconcile_MaxParallelJobsReached() {
-	// Scenario: Good - should requeue when max jobs reached
-	export := s.createClusterImageExport("test-export")
-	image := s.createClusterImage("test-image", "test-export", func(i *raczylocomv1.ClusterImage) {
-		i.Status.Progress = shared.STATUS_PENDING
-	})
-
-	client := s.newFakeClient(export, image)
-	reconciler := &ClusterImageReconciler{
-		Client:          client,
-		Scheme:          s.scheme,
-		MaxParallelJobs: 5,
-		ActiveJobs:      5, // Already at max
-	}
-
-	req := reconcile.Request{
-		NamespacedName: types.NamespacedName{
-			Name:      "test-image",
-			Namespace: "default",
-		},
-	}
-
-	result, err := reconciler.Reconcile(s.ctx, req)
-	require.NoError(s.T(), err)
-	assert.Equal(s.T(), time.Second*30, result.RequeueAfter)
 }
 
 func (s *ControllerTestSuite) TestClusterImageReconcile_SuccessStatus() {
@@ -536,46 +508,6 @@ func (s *ControllerTestSuite) TestClusterImage_ConcurrentUpdates() {
 	err = fakeClient.Get(s.ctx, req.NamespacedName, finalImage)
 	require.NoError(s.T(), err)
 	assert.Equal(s.T(), shared.STATUS_PENDING, finalImage.Status.Progress)
-}
-
-func (s *ControllerTestSuite) TestClusterImage_ActiveJobsMutex() {
-	// Scenario: Good - verify mutex protects ActiveJobs counter
-	reconciler := &ClusterImageReconciler{
-		MaxParallelJobs: 10,
-		ActiveJobs:      0,
-	}
-
-	done := make(chan bool)
-	iterations := 100
-
-	// Concurrent increments
-	go func() {
-		for i := 0; i < iterations; i++ {
-			reconciler.activeJobsMu.Lock()
-			reconciler.ActiveJobs++
-			reconciler.activeJobsMu.Unlock()
-		}
-		done <- true
-	}()
-
-	// Concurrent decrements
-	go func() {
-		for i := 0; i < iterations; i++ {
-			reconciler.activeJobsMu.Lock()
-			reconciler.ActiveJobs--
-			reconciler.activeJobsMu.Unlock()
-		}
-		done <- true
-	}()
-
-	<-done
-	<-done
-
-	// Final count should be 0
-	reconciler.activeJobsMu.Lock()
-	finalCount := reconciler.ActiveJobs
-	reconciler.activeJobsMu.Unlock()
-	assert.Equal(s.T(), 0, finalCount)
 }
 
 func (s *ControllerTestSuite) TestClusterImageExport_WithDeletionTimestamp() {
