@@ -14,7 +14,8 @@ controllerManager:
         drop:
         - ALL
     env:
-      workerImage: ghcr.io/lukaszraczylo/kubernetes-images-sync-worker:0.5.54
+      # empty means the worker of this chart release
+      workerImage: ""
     image:
       repository: ghcr.io/lukaszraczylo/kubernetes-images-sync-operator
       tag: "0.5.54"

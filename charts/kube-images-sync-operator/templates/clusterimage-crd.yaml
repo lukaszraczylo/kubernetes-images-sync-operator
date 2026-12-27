@@ -3,6 +3,7 @@ kind: CustomResourceDefinition
 metadata:
   name: clusterimages.raczylo.com
   annotations:
+    helm.sh/resource-policy: keep
     controller-gen.kubebuilder.io/version: v0.17.1
   labels:
   {{- include "chart.labels" . | nindent 4 }}

@@ -52,7 +52,7 @@ spec:
             fieldRef:
               fieldPath: spec.serviceAccountName
         - name: WORKER_IMAGE
-          value: {{ quote .Values.controllerManager.manager.env.workerImage }}
+          value: {{ .Values.controllerManager.manager.env.workerImage | default (printf "ghcr.io/lukaszraczylo/kubernetes-images-sync-worker:%s" .Chart.AppVersion) | quote }}
         - name: KUBERNETES_CLUSTER_DOMAIN
           value: {{ quote .Values.kubernetesClusterDomain }}
         image: {{ .Values.controllerManager.manager.image.repository }}:{{ .Values.controllerManager.manager.image.tag | default .Chart.AppVersion }}
