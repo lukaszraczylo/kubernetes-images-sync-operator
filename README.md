@@ -55,7 +55,7 @@ spec:
 
   basePath: /images # base path in the target directory
   storage:
-    target: S3 # file backup is not ready yet
+    target: S3 # or FILE, see "FILE storage"
     s3:
       bucket: my-backup-in-s3
       region: us-west-2
@@ -63,11 +63,39 @@ spec:
       secretKey: zzz
       # Endpoint allows you to direct the backup to your own S3 compatible endpoint like minio
       # endpoint: http://127.0.0.1:8010
-      # secretName: my-secret-in-cluster # Not ready yet
+      # secretName: my-secret-in-cluster # Instead of accessKey / secretKey, see "S3 credentials"
       # useRole: true # Current role to be used instead of access / secret keys
       # roleARN: my-awesome-role # Instead of picking the default role, use the specified one
   maxConcurrentJobs: 1
 ```
+
+## FILE storage
+
+Jobs have no volume by default. Name a PersistentVolumeClaim in the namespace of the `ClusterImageExport`:
+
+```yaml
+  basePath: /images
+  storage:
+    target: FILE
+    file:
+      claimName: image-backups
+```
+
+The backup and cleanup Jobs mount the claim. The archives are at `<basePath>/<export name>/` in the claim. A claim with access mode `ReadWriteOnce` works only if all Jobs run on one node, so use `ReadWriteMany` or `maxConcurrentJobs: 1`. The claim must exist, or the Job pods stay `Pending`.
+
+Without `claimName`, the archives go to the filesystem of the Job pod and are lost with it, unless your cluster adds a volume to the Jobs (for example with an admission webhook). The export then shows this in `status.warning`.
+
+## S3 credentials
+
+Use one of these:
+
+* `secretName`: a Secret in the namespace of the `ClusterImageExport` with the keys `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. This keeps the keys out of the custom resource.
+* `accessKey` and `secretKey`: the operator copies them into a Secret for each Job. The Secret is deleted with the Job. The keys do not appear in Job or Pod specs.
+* `useRole` or `roleARN`.
+
+## Images that are exported
+
+The operator reads Deployments, DaemonSets, StatefulSets, Jobs, CronJobs, and pods that no workload controls and that are `Running` or `Succeeded`. It skips an image reference that does not parse and reports it in `status.warning`. An export that matches no image ends as `FAILED`, and TTL and retention ignore it.
 
 ## Jobs in other namespaces
 
@@ -75,7 +103,7 @@ Backup and cleanup Jobs run in the namespace of the `ClusterImageExport`. A Job 
 
 ## Changing the destination
 
-A change of `storage.target`, `basePath`, S3 `bucket`, `region` or `endpoint` exports the images again to the new destination. An image with a running job changes after the job ends.
+A change of `storage.target`, `storage.file.claimName`, `basePath`, S3 `bucket`, `region` or `endpoint` exports the images again to the new destination. An image with a running job changes after the job ends.
 
 The operator does not delete the old copies at the time of the change. It lists the old destinations in `status.previousLocations` and removes them when you delete the `ClusterImageExport`.
 
@@ -113,7 +141,7 @@ spec:
 
 ### Retention-based cleanup
 
-Keep only the last N successful/failed exports of one backup set. A set is all exports in a namespace with the same `basePath`, storage target and S3 bucket. An export without a `retention` block is also part of the set. A `retention` block without `maxSuccessful` means 3, and without `maxFailed` means 1.
+Keep only the last N successful/failed exports of one backup set. A set is all exports in a namespace with the same `basePath`, storage target, S3 bucket and claim. An export without a `retention` block is also part of the set. A `retention` block without `maxSuccessful` means 3, and without `maxFailed` means 1.
 
 ```yaml
 apiVersion: raczylo.com/v1
@@ -181,6 +209,15 @@ Read these before you upgrade from a release that does not have this section.
 * **The operator ignores a `ClusterImage` that its export does not own.** A `ClusterImage` that you created by hand does not get a backup Job and does not change the export status.
 * **`RETRYING` images now get a new Job.** Images that already are `FAILED` stay `FAILED`.
 * **A namespace deletion can leave data in storage.** A terminating namespace does not accept a cleanup Job. The operator then removes the finalizer and logs each directory that you must delete by hand. To delete the data, delete the `ClusterImageExport` objects first and wait for the cleanup Jobs to finish.
+
+* **`FILE` exports without a volume lose data.** Earlier releases never mounted a volume. Set `storage.file.claimName`, then check old `FILE` backups. Unless your cluster added a volume to the Jobs, they do not exist. Setting `claimName` on an existing export exports its images again.
+* **Update the CRDs and the ClusterRole with the image.** The chart does both on `helm upgrade`. Other installs must apply them. The ClusterRole now needs `create` on `secrets` and `get`, `list`, `watch` on `statefulsets`. It no longer has `create`, `patch` and `update` on `pods`. With an old ClusterRole, backups still run, but S3 keys stay in Job specs and StatefulSets are not exported.
+* **Rotate S3 keys that you gave as `accessKey` and `secretKey`.** Earlier releases put them in Job and Pod specs, which more accounts can read than custom resources.
+* **`secretName` now works.** It applies only when `accessKey` and `secretKey` are empty and `useRole` is not set. If the Secret does not exist, the Job uses the default AWS credential chain, as before.
+* **New exports include StatefulSets and bare pods.** Exports from an earlier release keep their image set.
+* **An export that matches no image is `FAILED`.** Earlier releases left it `RUNNING`.
+* **Image names with a registry port have new `spec.image` and `spec.tag` values** on new `ClusterImage` objects. Object names and archive names do not change.
+* **Two images can have the same archive name,** for example `a/b:c` and `a-b:c`. A new `ClusterImage` then gets `spec.archiveName` with a hash suffix. Images that an earlier release already wrote to one archive hold only one image. The export reports this in `status.warning`. Create a new export to keep both.
 
 ## Worth knowing
 
