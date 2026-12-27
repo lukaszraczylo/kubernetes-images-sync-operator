@@ -6,14 +6,25 @@ import (
 	"strings"
 )
 
-// BACKUP_JOB_IMAGE is the image used for backup jobs
+// BACKUP_JOB_IMAGE is the image of backup jobs. Release builds set it with -ldflags -X.
 var BACKUP_JOB_IMAGE string
 
+const fallbackWorkerImage = "ghcr.io/lukaszraczylo/kubernetes-images-sync-worker:0.5.54"
+
 func init() {
-	BACKUP_JOB_IMAGE = os.Getenv("WORKER_IMAGE")
-	if BACKUP_JOB_IMAGE == "" {
-		BACKUP_JOB_IMAGE = "ghcr.io/lukaszraczylo/kubernetes-images-sync-worker:0.5.54" // fallback to known stable version
+	BACKUP_JOB_IMAGE = workerImage(os.Getenv("WORKER_IMAGE"), BACKUP_JOB_IMAGE)
+}
+
+// workerImage prefers WORKER_IMAGE, then the linked image. A build without
+// IMAGE_VERSION_TAG links a reference that ends in ":".
+func workerImage(env, linked string) string {
+	if env != "" {
+		return env
 	}
+	if linked == "" || strings.HasSuffix(linked, ":") {
+		return fallbackWorkerImage
+	}
+	return linked
 }
 
 const (
