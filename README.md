@@ -168,7 +168,9 @@ spec:
 
 Read these before you upgrade from a release that does not have this section.
 
-* **TTL and retention apply only to new exports.** An export from the earlier release never gets `status.completedAt` from the upgrade, so TTL and retention do not delete it. Delete it by hand. An export that already has `status.completedAt` keeps its TTL and retention.
+* **TTL and retention apply only to new exports.** This also stops them for exports of an earlier release that used them, for example with a kustomize install. To opt one export in, add the annotation `raczylo.com/auto-cleanup: "true"`. TTL counts from `status.completedAt`. An export without that time gets it when it next completes.
+* **Stop the old operator first.** Scale its Deployment to 0, then upgrade. Without this, the old pod can apply TTL or retention in the moment when the new CRDs exist and the old pod still runs.
+* **The operator does not clean up a destination that only a `ClusterImage` names.** If you changed `basePath` or the storage target on an earlier release, delete the old copies by hand. The operator logs each one.
 * **Images that another export depends on stay in storage.** Earlier releases marked an image `PRESENT` if any export had it, so only one export holds the archive. The operator sets `status.keepImages` on that export. TTL and retention do not delete it. If you delete it by hand, its images stay in storage.
 * **The default worker image changes.** Earlier charts set `workerImage` to `0.5.54`. The default is now the worker of the chart release. A `workerImage` that you set yourself stays. With `helm upgrade --reuse-values`, set `controllerManager.manager.env.workerImage=""`.
 * **`helm uninstall` keeps the CRDs.** Your `ClusterImageExport` and `ClusterImage` objects stay. Delete the objects and then the CRDs by hand if you want them gone.

@@ -50,6 +50,9 @@ func (r *ClusterImageExportReconciler) InjectPodAnnotations(annotations map[stri
 
 const clusterImageExportFinalizer = "raczylo.com/clusterimageexport-finalizer"
 
+// autoCleanupAnnotation opts an export from an earlier release in to TTL and retention.
+const autoCleanupAnnotation = "raczylo.com/auto-cleanup"
+
 // exportUIDAnnotation marks the cleanup Job that belongs to one export object.
 const exportUIDAnnotation = "raczylo.com/export-uid"
 
@@ -285,7 +288,7 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 				export.Status.Progress = shared.STATUS_SUCCESS
 			}
 			// TTL and retention start here, so an export from an older release never gets it.
-			if export.Status.CompletedAt == nil && export.Status.CleanupEligible {
+			if export.Status.CompletedAt == nil && optedIn(export) {
 				now := metav1.Now()
 				export.Status.CompletedAt = &now
 			}
@@ -361,7 +364,6 @@ func (r *ClusterImageExportReconciler) syncClusterImages(ctx context.Context, ex
 	return true, r.updateStatusWithRetry(ctx, export, func(latest *raczylocomv1.ClusterImageExport) error {
 		latest.Status.Progress = shared.STATUS_RUNNING
 		latest.Status.CompletedImages = 0
-		latest.Status.CleanupEligible = latest.Status.CleanupEligible || latest.Status.CompletedAt != nil
 		latest.Status.CompletedAt = nil
 		return nil
 	})
@@ -627,6 +629,18 @@ func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, cluste
 	return nil
 }
 
+// optedIn does not set status.cleanupEligible, so an older export that opts in
+// is still checked for dependents.
+func optedIn(export *raczylocomv1.ClusterImageExport) bool {
+	return export.Status.CleanupEligible || export.Annotations[autoCleanupAnnotation] == "true"
+}
+
+// expirable reports whether TTL and retention can delete an export. completedAt
+// alone is not enough: the previous release can write it during an upgrade.
+func expirable(export *raczylocomv1.ClusterImageExport) bool {
+	return optedIn(export) && !export.Status.KeepImages && export.Status.CompletedAt != nil
+}
+
 // shouldDeleteByTTL checks if the export should be deleted based on TTL (in days)
 func (r *ClusterImageExportReconciler) shouldDeleteByTTL(clusterImageExport *raczylocomv1.ClusterImageExport) bool {
 	// Only apply TTL to completed exports
@@ -641,7 +655,7 @@ func (r *ClusterImageExportReconciler) shouldDeleteByTTL(clusterImageExport *rac
 	}
 
 	// Check if CompletedAt is set
-	if clusterImageExport.Status.CompletedAt == nil || clusterImageExport.Status.KeepImages {
+	if !expirable(clusterImageExport) {
 		return false
 	}
 
@@ -657,7 +671,7 @@ func (r *ClusterImageExportReconciler) cleanupByRetention(ctx context.Context, c
 	l := log.FromContext(ctx)
 
 	// Check if retention policy is configured
-	if clusterImageExport.Spec.Retention == nil || clusterImageExport.Status.CompletedAt == nil {
+	if clusterImageExport.Spec.Retention == nil || !expirable(clusterImageExport) {
 		return nil
 	}
 
@@ -675,7 +689,7 @@ func (r *ClusterImageExportReconciler) cleanupByRetention(ctx context.Context, c
 		if !sameBackupSet(export, clusterImageExport) {
 			continue
 		}
-		if export.Status.CompletedAt == nil || export.Status.KeepImages || !export.DeletionTimestamp.IsZero() {
+		if !expirable(export) || !export.DeletionTimestamp.IsZero() {
 			continue
 		}
 		// Skip exports that are still running

@@ -197,8 +197,9 @@ spec:
             description: ClusterImageExportStatus defines the observed state of ClusterImageExport
             properties:
               cleanupEligible:
-                description: CleanupEligible marks an export that TTL and retention
-                  can expire once it completes.
+                description: |-
+                  CleanupEligible lets TTL and retention delete the export after it completes.
+                  The operator sets it on the exports that it starts.
                 type: boolean
               completedAt:
                 description: CompletedAt is the timestamp when the export completed

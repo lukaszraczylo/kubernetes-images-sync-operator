@@ -110,6 +110,7 @@ func (s *ControllerTestSuite) TestUpgrade_Retention() {
 		s.Run(name, func() {
 			current := s.upgradeExport("current", shared.STATUS_SUCCESS, func(e *raczylocomv1.ClusterImageExport) {
 				e.Status.CompletedAt = completed(time.Hour)
+				e.Status.CleanupEligible = true
 				e.Spec.Retention = &raczylocomv1.RetentionPolicy{MaxSuccessful: ptr.To(int32(1))}
 			})
 			if tc.current != nil {
@@ -117,6 +118,7 @@ func (s *ControllerTestSuite) TestUpgrade_Retention() {
 			}
 			other := s.upgradeExport("other", shared.STATUS_SUCCESS, func(e *raczylocomv1.ClusterImageExport) {
 				e.Status.CompletedAt = completed(48 * time.Hour)
+				e.Status.CleanupEligible = true
 			})
 			tc.other(other)
 			c := s.newFakeClient(current, other)
@@ -157,21 +159,30 @@ func (s *ControllerTestSuite) TestUpgrade_CleanupKeepsArchivesOthersDependOn() {
 	}
 }
 
-func (s *ControllerTestSuite) TestUpgrade_ForgedChildAddsNoCleanupPath() {
-	cases := map[string]bool{shared.STATUS_SUCCESS: true, shared.STATUS_RUNNING: true, "": false, shared.STATUS_PENDING: false}
-	for status, trusted := range cases {
-		s.Run("status "+status, func() {
-			export := s.upgradeExport("exp", shared.STATUS_SUCCESS)
-			child := s.ownedChild("child", status, "nginx:1", export)
-			child.Spec.ExportPath = "/elsewhere"
-			c := s.newFakeClient(export, child)
-			r := &ClusterImageExportReconciler{Client: c, Scheme: s.scheme}
+func (s *ControllerTestSuite) TestUpgrade_ChildAddsNoCleanupPath() {
+	export := s.upgradeExport("exp", shared.STATUS_SUCCESS)
+	child := s.ownedChild("child", shared.STATUS_SUCCESS, "nginx:1", export)
+	child.Spec.ExportPath = "/elsewhere"
+	c := s.newFakeClient(export, child)
+	r := &ClusterImageExportReconciler{Client: c, Scheme: s.scheme}
 
-			require.NoError(s.T(), r.rememberLocations(s.ctx, export, []raczylocomv1.ClusterImage{*child}))
+	require.NoError(s.T(), r.rememberLocations(s.ctx, export, []raczylocomv1.ClusterImage{*child}))
 
-			assert.Equal(s.T(), trusted, len(export.Status.PreviousLocations) == 1)
-		})
-	}
+	assert.Empty(s.T(), export.Status.PreviousLocations)
+}
+
+func (s *ControllerTestSuite) TestUpgrade_KeepsArchivesWhenChildrenAreGone() {
+	holder := s.upgradeExport("holder", shared.STATUS_SUCCESS, func(e *raczylocomv1.ClusterImageExport) {
+		e.Status.TotalImages = 1
+	})
+	dependent := s.upgradeExport("dependent", shared.STATUS_SUCCESS)
+	c := s.newFakeClient(holder, dependent, s.ownedChild("dependent-child", shared.STATUS_PRESENT, "nginx:1", dependent))
+	require.NoError(s.T(), c.Delete(s.ctx, holder))
+
+	s.reconcileExport(c, holder)
+
+	assert.Empty(s.T(), s.jobs(c))
+	s.assertExportGone(c, holder)
 }
 
 func (s *ControllerTestSuite) TestClusterImageExport_TotalCountsChildren() {

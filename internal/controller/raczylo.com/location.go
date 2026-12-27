@@ -130,19 +130,11 @@ func (r *ClusterImageExportReconciler) rememberLocations(ctx context.Context, ex
 	if recorded != nil {
 		former = []raczylocomv1.StorageLocation{*recorded}
 	} else {
-		// An export from an older version: only its children show an earlier path.
-		// The store always comes from the spec, never from a child.
+		// An owner reference can be forged, so a child never adds a cleanup path.
 		for _, child := range children {
-			// Anyone who creates a ClusterImage can forge its owner, but needs more rights for its status.
-			if child.Status.Progress == "" || child.Status.Progress == shared.STATUS_PENDING {
-				continue
-			}
-			location := raczylocomv1.StorageLocation{Target: child.Spec.Storage, BasePath: child.Spec.ExportPath}
-			if location.Target == shared.STORAGE_S3 {
-				location.S3 = s3Location(export)
-			}
-			if !equality.Semantic.DeepEqual(location, current) {
-				former = appendNew(former, location)
+			if child.Spec.ExportPath != current.BasePath || child.Spec.Storage != current.Target {
+				log.FromContext(ctx).Info("Cleanup does not cover this earlier destination; delete it by hand",
+					"clusterImage", child.Name, "storage", child.Spec.Storage, "basePath", child.Spec.ExportPath)
 			}
 		}
 	}
@@ -196,7 +188,9 @@ func (r *ClusterImageExportReconciler) recordDependents(ctx context.Context, exp
 			held[child.Spec.FullName] = true
 		}
 	}
-	if len(held) == 0 {
+	// Foreground deletion removes the children first, so any skipped image can be ours.
+	unknown := len(children) == 0 && export.Status.TotalImages > 0
+	if len(held) == 0 && !unknown {
 		return nil
 	}
 	all := &raczylocomv1.ClusterImageList{}
@@ -204,7 +198,7 @@ func (r *ClusterImageExportReconciler) recordDependents(ctx context.Context, exp
 		return fmt.Errorf("failed to list ClusterImages: %w", err)
 	}
 	if !slices.ContainsFunc(all.Items, func(other raczylocomv1.ClusterImage) bool {
-		return other.Status.Progress == shared.STATUS_PRESENT && held[other.Spec.FullName] && !metav1.IsControlledBy(&other, export)
+		return other.Status.Progress == shared.STATUS_PRESENT && (unknown || held[other.Spec.FullName]) && !metav1.IsControlledBy(&other, export)
 	}) {
 		return nil
 	}

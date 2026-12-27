@@ -131,7 +131,7 @@ func (s *ControllerTestSuite) TestClusterImageExport_CleansPreviousLocations() {
 	assert.Contains(s.T(), script, "--region='eu-west-1' -- 's3://old-bucket/old/moved/'")
 }
 
-func (s *ControllerTestSuite) TestClusterImageExport_CleansLocationOfUnsyncedChild() {
+func (s *ControllerTestSuite) TestClusterImageExport_IgnoresLocationOfUnsyncedChild() {
 	export := s.deletingExport("unsynced")
 	child := s.createClusterImage("child", "unsynced", func(ci *raczylocomv1.ClusterImage) {
 		ci.Spec.ExportPath = "/old"
@@ -139,7 +139,7 @@ func (s *ControllerTestSuite) TestClusterImageExport_CleansLocationOfUnsyncedChi
 		ci.Status.Progress = shared.STATUS_RUNNING
 	})
 
-	assert.Contains(s.T(), s.cleanupScript(export, child), "'s3://test-bucket/old/unsynced/'")
+	assert.NotContains(s.T(), s.cleanupScript(export, child), "/old/")
 }
 
 func (s *ControllerTestSuite) TestClusterImageExport_KeepsImagesAnotherExportCanOwn() {

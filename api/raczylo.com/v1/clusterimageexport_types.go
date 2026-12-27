@@ -115,7 +115,8 @@ type ClusterImageExportStatus struct {
 	CompletedImages int `json:"completedImages,omitempty"`
 	// CompletedAt is the timestamp when the export completed (SUCCESS or FAILED)
 	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
-	// CleanupEligible marks an export that TTL and retention can expire once it completes.
+	// CleanupEligible lets TTL and retention delete the export after it completes.
+	// The operator sets it on the exports that it starts.
 	// +kubebuilder:validation:Optional
 	CleanupEligible bool `json:"cleanupEligible,omitempty"`
 	// KeepImages marks an export whose images other exports depend on.
