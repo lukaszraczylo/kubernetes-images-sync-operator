@@ -98,9 +98,16 @@ func (s *ControllerTestSuite) TestUpgrade_Retention() {
 		deleted        bool
 	}{
 		"older export of the same set": {other: func(*raczylocomv1.ClusterImageExport) {}, deleted: true},
-		"export without completedAt":   {other: func(e *raczylocomv1.ClusterImageExport) { e.Status.CompletedAt = nil }},
-		"other bucket":                 {other: func(e *raczylocomv1.ClusterImageExport) { e.Spec.Storage.S3.Bucket = "other" }},
-		"other target":                 {other: func(e *raczylocomv1.ClusterImageExport) { e.Spec.Storage.StorageTarget = shared.STORAGE_FILE }},
+		"older release opted in": {
+			other: func(e *raczylocomv1.ClusterImageExport) {
+				e.Status.CleanupEligible = false
+				e.Annotations = map[string]string{autoCleanupAnnotation: "true"}
+			},
+			deleted: true,
+		},
+		"export without completedAt": {other: func(e *raczylocomv1.ClusterImageExport) { e.Status.CompletedAt = nil }},
+		"other bucket":               {other: func(e *raczylocomv1.ClusterImageExport) { e.Spec.Storage.S3.Bucket = "other" }},
+		"other target":               {other: func(e *raczylocomv1.ClusterImageExport) { e.Spec.Storage.StorageTarget = shared.STORAGE_FILE }},
 		"current has no completedAt": {
 			current: func(e *raczylocomv1.ClusterImageExport) { e.Status.CompletedAt = nil },
 			other:   func(*raczylocomv1.ClusterImageExport) {},
@@ -169,6 +176,22 @@ func (s *ControllerTestSuite) TestUpgrade_ChildAddsNoCleanupPath() {
 	require.NoError(s.T(), r.rememberLocations(s.ctx, export, []raczylocomv1.ClusterImage{*child}))
 
 	assert.Empty(s.T(), export.Status.PreviousLocations)
+}
+
+func (s *ControllerTestSuite) TestUpgrade_OptInStillChecksDependents() {
+	holder := s.upgradeExport("holder", shared.STATUS_SUCCESS, func(e *raczylocomv1.ClusterImageExport) {
+		e.Annotations = map[string]string{autoCleanupAnnotation: "true"}
+	})
+	dependent := s.upgradeExport("dependent", shared.STATUS_SUCCESS)
+	c := s.newFakeClient(holder, dependent,
+		s.ownedChild("holder-child", shared.STATUS_SUCCESS, "nginx:1", holder),
+		s.ownedChild("dependent-child", shared.STATUS_PRESENT, "nginx:1", dependent))
+
+	s.reconcileExport(c, holder)
+
+	got := &raczylocomv1.ClusterImageExport{}
+	require.NoError(s.T(), c.Get(s.ctx, client.ObjectKeyFromObject(holder), got))
+	assert.True(s.T(), got.Status.KeepImages)
 }
 
 func (s *ControllerTestSuite) TestUpgrade_KeepsArchivesWhenChildrenAreGone() {
