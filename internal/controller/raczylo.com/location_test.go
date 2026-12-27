@@ -1,6 +1,7 @@
 package raczylocom
 
 import (
+	"os/exec"
 	"strings"
 
 	"github.com/stretchr/testify/assert"
@@ -132,7 +133,10 @@ func (s *ControllerTestSuite) TestClusterImageExport_CleansPreviousLocations() {
 
 func (s *ControllerTestSuite) TestClusterImageExport_CleansLocationOfUnsyncedChild() {
 	export := s.deletingExport("unsynced")
-	child := s.createClusterImage("child", "unsynced", func(ci *raczylocomv1.ClusterImage) { ci.Spec.ExportPath = "/old" })
+	child := s.createClusterImage("child", "unsynced", func(ci *raczylocomv1.ClusterImage) {
+		ci.Spec.ExportPath = "/old"
+		ci.OwnerReferences = []metav1.OwnerReference{{UID: "test-uid-export", Controller: ptr.To(true)}}
+	})
 
 	assert.Contains(s.T(), s.cleanupScript(export, child), "'s3://test-bucket/old/unsynced/'")
 }
@@ -157,4 +161,76 @@ func (s *ControllerTestSuite) TestClusterImageExport_KeepsImagesAnotherExportCan
 			assert.Equal(s.T(), !tc.kept, strings.Contains(script, "/backup/shared/"), script)
 		})
 	}
+}
+
+func (s *ControllerTestSuite) TestClusterImageExport_FileLocationNeverReachesS3() {
+	export := s.deletingExport("tricky")
+	export.Spec.Storage.StorageTarget = shared.STORAGE_FILE
+	export.Spec.BasePath = "s3://victim/backups"
+
+	assert.Contains(s.T(), s.cleanupScript(export), "-- './s3://victim/backups/tricky/'")
+}
+
+// A ClusterImage is weaker evidence than the status the operator wrote.
+func (s *ControllerTestSuite) TestClusterImageExport_IgnoresStoreNamedByChild() {
+	planted := func(name string, owned bool) *raczylocomv1.ClusterImage {
+		return s.createClusterImage(name, "target", func(ci *raczylocomv1.ClusterImage) {
+			ci.Spec.ExportPath = "/" + name
+			ci.Spec.S3 = &raczylocomv1.S3Location{Bucket: "attacker", Endpoint: "http://attacker"}
+			if owned {
+				ci.OwnerReferences = []metav1.OwnerReference{{UID: "test-uid-export", Controller: ptr.To(true)}}
+			}
+		})
+	}
+	export := s.deletingExport("target")
+	location := exportLocation(export)
+	export.Status.CurrentLocation = &location
+
+	script := s.cleanupScript(export, planted("stranger", false), planted("owned", true))
+	assert.NotContains(s.T(), script, "attacker")
+	assert.NotContains(s.T(), script, "/stranger/")
+	assert.NotContains(s.T(), script, "/owned/")
+}
+
+func (s *ControllerTestSuite) TestClusterImageExport_SkipsStoredBucketWithSlash() {
+	export := s.deletingExport("slash")
+	export.Status.PreviousLocations = []raczylocomv1.StorageLocation{
+		{Target: shared.STORAGE_S3, BasePath: "/x", S3: &raczylocomv1.S3Location{Bucket: "victim/dir"}},
+	}
+
+	assert.NotContains(s.T(), s.cleanupScript(export), "victim")
+}
+
+func (s *ControllerTestSuite) TestClusterImageExport_CleanupKeepsRegionAfterTargetChange() {
+	export := s.deletingExport("regional")
+	export.Spec.Storage.StorageTarget = shared.STORAGE_FILE
+	old := testStore
+	export.Status.PreviousLocations = []raczylocomv1.StorageLocation{{Target: shared.STORAGE_S3, BasePath: "/backup", S3: &old}}
+
+	assert.Contains(s.T(), s.cleanupScript(export), "--region='us-east-1'")
+}
+
+func (s *ControllerTestSuite) TestClusterImageExport_FailedCleanupDoesNotSkipOthers() {
+	export := s.deletingExport("partial")
+	export.Status.PreviousLocations = []raczylocomv1.StorageLocation{{Target: shared.STORAGE_FILE, BasePath: "/old"}}
+	script := strings.ReplaceAll(s.cleanupScript(export), "$$", "$")
+
+	out, err := exec.Command("/bin/bash", "-c", `n=0; worker(){ n=$((n+1)); echo "$n"; false; }; `+
+		strings.ReplaceAll(script, "./worker", "worker")).Output()
+	assert.Error(s.T(), err)
+	assert.Equal(s.T(), "1\n2\n", string(out))
+}
+
+// S3 keys are literal, so ".." does not leave a directory there.
+func (s *ControllerTestSuite) TestOverlaps() {
+	at := func(target, basePath string) raczylocomv1.StorageLocation {
+		location := raczylocomv1.StorageLocation{Target: target, BasePath: basePath}
+		if target == shared.STORAGE_S3 {
+			location.S3 = &testStore
+		}
+		return location
+	}
+	assert.True(s.T(), overlaps(at(shared.STORAGE_S3, "/a"), at(shared.STORAGE_S3, "/a/x/../z"), "x", "b"))
+	assert.False(s.T(), overlaps(at(shared.STORAGE_S3, "/z"), at(shared.STORAGE_S3, "/a/../z"), "x", "x"))
+	assert.True(s.T(), overlaps(at(shared.STORAGE_FILE, "/z"), at(shared.STORAGE_FILE, "/a/../z"), "x", "x"))
 }

@@ -112,7 +112,9 @@ func (s *ControllerTestSuite) TestCleanupJob_HostileValuesStayInert() {
 
 func (s *ControllerTestSuite) TestBackupJob_RoleARNStaysInert() {
 	params := shared.SetupS3Params(raczylocomv1.ClusterImageStorageS3{UseRole: true, RoleARN: hostile})
-	out, err := exec.Command("/bin/bash", "-c", "printf '%s\\n' "+strings.Join(params, " ")).Output()
+	cmd := exec.Command("/bin/bash", "-c", "printf '%s\\n' "+strings.Join(params, " "))
+	cmd.Dir = s.T().TempDir()
+	out, err := cmd.Output()
 	require.NoError(s.T(), err)
 	assert.Equal(s.T(), "--use_role\n--role_name="+hostile+"\n", string(out))
 }

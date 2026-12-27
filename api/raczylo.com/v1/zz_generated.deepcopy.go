@@ -182,6 +182,11 @@ func (in *ClusterImageExportStatus) DeepCopyInto(out *ClusterImageExportStatus) 
 		in, out := &in.CompletedAt, &out.CompletedAt
 		*out = (*in).DeepCopy()
 	}
+	if in.CurrentLocation != nil {
+		in, out := &in.CurrentLocation, &out.CurrentLocation
+		*out = new(StorageLocation)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.PreviousLocations != nil {
 		in, out := &in.PreviousLocations, &out.PreviousLocations
 		*out = make([]StorageLocation, len(*in))

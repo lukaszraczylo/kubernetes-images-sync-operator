@@ -481,8 +481,8 @@ func cleanupCommand(export *raczylocomv1.ClusterImageExport, location raczylocom
 	s3 := export.Spec.Storage.S3
 	s3.Endpoint = location.S3.Endpoint
 	params := shared.SetupS3Params(s3)
-	// AWS_REGION holds the current region only.
-	if location.S3.Region != "" && location.S3.Region != export.Spec.Storage.S3.Region {
+	// AWS_REGION is set only for a current S3 target, and only to its region.
+	if location.S3.Region != "" {
 		params = append(params, "--region="+shared.ShellQuote(location.S3.Region))
 	}
 	return "./worker cleanup " + strings.Join(params, " ") + " -- " + directory
@@ -511,6 +511,10 @@ func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, cluste
 	defaultCommands := make([]string, 0, len(locations))
 	for _, location := range locations {
 		defaultCommands = append(defaultCommands, cleanupCommand(clusterImageExport, location))
+	}
+	// One failed location must not skip the others.
+	if len(defaultCommands) > 1 {
+		defaultCommands = []string{"status=0; " + strings.Join(defaultCommands, " || status=1; ") + " || status=1; exit $status"}
 	}
 
 	// Set up the cleanup job with retry limits and TTL

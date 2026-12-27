@@ -346,6 +346,7 @@ func (r *ClusterImageReconciler) createBackupJob(ctx context.Context, clusterIma
 	image := shared.ShellQuote(clusterImage.Spec.FullName)
 	archive := shared.ShellQuote("/tmp/" + normalisedImageName + ".tar")
 	target := clusterImage.Spec.ExportPath + "/" + clusterImage.Spec.ExportName + "/" + normalisedImageName + ".tar"
+	filePath := shared.ShellQuote(localPath(target))
 
 	// "--" stops a value that starts with "-" from being read as an option.
 	defaultCommands := []string{
@@ -362,7 +363,7 @@ func (r *ClusterImageReconciler) createBackupJob(ctx context.Context, clusterIma
 		defaultCommands = append(defaultCommands, additionalCommands...)
 	case shared.STORAGE_FILE:
 		additionalCommands := []string{
-			"./worker export -- " + archive + " " + shared.ShellQuote(target),
+			"./worker export -- " + archive + " " + filePath,
 		}
 		defaultCommands = append(defaultCommands, additionalCommands...)
 	}
