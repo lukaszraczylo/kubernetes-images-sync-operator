@@ -192,15 +192,6 @@ func (s *ControllerTestSuite) TestClusterImageExport_IgnoresStoreNamedByChild() 
 	assert.NotContains(s.T(), script, "/owned/")
 }
 
-func (s *ControllerTestSuite) TestClusterImageExport_SkipsStoredBucketWithSlash() {
-	export := s.deletingExport("slash")
-	export.Status.PreviousLocations = []raczylocomv1.StorageLocation{
-		{Target: shared.STORAGE_S3, BasePath: "/x", S3: &raczylocomv1.S3Location{Bucket: "victim/dir"}},
-	}
-
-	assert.NotContains(s.T(), s.cleanupScript(export), "victim")
-}
-
 func (s *ControllerTestSuite) TestClusterImageExport_CleanupKeepsRegionAfterTargetChange() {
 	export := s.deletingExport("regional")
 	export.Spec.Storage.StorageTarget = shared.STORAGE_FILE

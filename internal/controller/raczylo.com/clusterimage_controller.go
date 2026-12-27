@@ -29,7 +29,7 @@ type ClusterImageReconciler struct {
 	client.Client
 	Scheme          *runtime.Scheme
 	MaxParallelJobs int
-	KubeClient      *kubernetes.Clientset
+	KubeClient      kubernetes.Interface
 	jobReader       client.Reader // uncached, so a Job just created counts
 }
 
@@ -145,19 +145,25 @@ func (r *ClusterImageReconciler) handlePendingClusterImage(ctx context.Context, 
 		return ctrl.Result{}, err
 	}
 
-	// Create the backup job
-	if err := r.createBackupJob(ctx, clusterImage, clusterImageExport); err != nil {
-		l.Error(err, "unable to create backup job")
+	return r.startBackup(ctx, clusterImage, clusterImageExport)
+}
+
+// startBackup creates the backup Job and marks the image RUNNING.
+func (r *ClusterImageReconciler) startBackup(ctx context.Context, clusterImage *raczylocomv1.ClusterImage, export *raczylocomv1.ClusterImageExport) (ctrl.Result, error) {
+	// The Job gets the export's credentials, so only the export's own images run.
+	if !metav1.IsControlledBy(clusterImage, export) {
+		log.FromContext(ctx).Info("Ignoring a ClusterImage that its export does not control", "export", export.Name)
+		return ctrl.Result{}, nil
+	}
+	// A Job would pair the old path with the new store; the export recreates the image.
+	if !equality.Semantic.DeepEqual(childLocation(clusterImage, export), exportLocation(export)) {
+		return ctrl.Result{}, client.IgnoreNotFound(r.Delete(ctx, clusterImage))
+	}
+	// A conflict means the cached image was stale; the next pass reads it again.
+	if err := r.createBackupJob(ctx, clusterImage, export); err != nil && !errors.IsConflict(err) {
+		log.FromContext(ctx).Error(err, "unable to create backup job")
 		return ctrl.Result{}, err
 	}
-
-	// Update ClusterImage status to RUNNING
-	clusterImage.Status.Progress = shared.STATUS_RUNNING
-	if err := r.Status().Update(ctx, clusterImage); err != nil {
-		l.Error(err, "unable to update ClusterImage status to RUNNING")
-		return ctrl.Result{}, err
-	}
-
 	return ctrl.Result{RequeueAfter: time.Second * 30}, nil
 }
 
@@ -172,16 +178,15 @@ func (r *ClusterImageReconciler) handleRunningClusterImage(ctx context.Context, 
 	// Check for existing job for this ClusterImage
 	existingJob := &v1batch.Job{}
 	jobName := fmt.Sprintf("img-export-%s", clusterImage.Name)
-	err := r.Get(ctx, types.NamespacedName{Name: jobName, Namespace: clusterImage.Namespace}, existingJob)
+	// A cached read can miss a new Job or still show a deleted one.
+	err := r.uncached().Get(ctx, types.NamespacedName{Name: jobName, Namespace: clusterImage.Namespace}, existingJob)
 
 	if err != nil {
 		if errors.IsNotFound(err) {
-			l.Info("Job not found; assuming it completed successfully", "job", jobName)
-
-			if clusterImage.Status.Progress == shared.STATUS_SUCCESS || clusterImage.Status.Progress == shared.STATUS_PRESENT {
-				// Job completed and status is already SUCCESS or PRESENT
-				return ctrl.Result{}, nil
+			if clusterImage.Status.Progress == shared.STATUS_RETRYING {
+				return r.retryBackup(ctx, clusterImage)
 			}
+			l.Info("Backup Job is gone before it finished", "job", jobName)
 
 			// Get latest version before updating status
 			latest := &raczylocomv1.ClusterImage{}
@@ -213,6 +218,10 @@ func (r *ClusterImageReconciler) handleRunningClusterImage(ctx context.Context, 
 		return ctrl.Result{}, err
 	}
 
+	if !existingJob.DeletionTimestamp.IsZero() {
+		return ctrl.Result{RequeueAfter: time.Second * 5}, nil
+	}
+
 	// Check job status and update ClusterImage accordingly
 	if existingJob.Status.Succeeded > 0 {
 		// Get latest version before updating status
@@ -235,6 +244,7 @@ func (r *ClusterImageReconciler) handleRunningClusterImage(ctx context.Context, 
 			l.Error(err, "unable to cleanup job and pods")
 			return ctrl.Result{}, err
 		}
+		return ctrl.Result{}, nil
 	} else if existingJob.Status.Failed > 0 {
 		if clusterImage.Status.RetryCount < 3 {
 			// Cleanup the failed job before retrying
@@ -287,6 +297,7 @@ func (r *ClusterImageReconciler) handleRunningClusterImage(ctx context.Context, 
 			l.Error(err, "unable to cleanup failed job and pods")
 			return ctrl.Result{}, err
 		}
+		return ctrl.Result{}, nil
 	}
 
 	if err := r.handleJobRestarts(ctx, existingJob, clusterImage); err != nil {
@@ -294,14 +305,25 @@ func (r *ClusterImageReconciler) handleRunningClusterImage(ctx context.Context, 
 		return ctrl.Result{}, err
 	}
 
-	// Update ClusterImage status
-	if err := r.Status().Update(ctx, clusterImage); err != nil {
-		l.Error(err, "unable to update ClusterImage status")
-		return ctrl.Result{}, err
-	}
-
 	return r.updateClusterImageExportStatus(ctx, clusterImage)
 }
+
+// retryBackup starts a new Job for a RETRYING image when a slot is free.
+func (r *ClusterImageReconciler) retryBackup(ctx context.Context, clusterImage *raczylocomv1.ClusterImage) (ctrl.Result, error) {
+	export := &raczylocomv1.ClusterImageExport{}
+	if err := r.Get(ctx, types.NamespacedName{Name: clusterImage.Spec.ExportName, Namespace: clusterImage.Namespace}, export); err != nil {
+		return ctrl.Result{}, err
+	}
+	active, err := r.activeBackupJobs(ctx, clusterImage)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if active >= export.Spec.MaxConcurrentJobs {
+		return ctrl.Result{RequeueAfter: time.Second * 30}, nil
+	}
+	return r.startBackup(ctx, clusterImage, export)
+}
+
 func (r *ClusterImageReconciler) cleanupJobAndPods(ctx context.Context, job *v1batch.Job) error {
 	// Wait for job status to propagate before deletion
 	jobKey := types.NamespacedName{Name: job.Name, Namespace: job.Namespace}
@@ -392,6 +414,7 @@ func (r *ClusterImageReconciler) createBackupJob(ctx context.Context, clusterIma
 		Commands:         defaultCommands,
 		ServiceAccount:   "",
 		ImagePullSecrets: clusterImage.Spec.ImagePullSecrets,
+		EnvVars:          regionEnv(childLocation(clusterImage, clusterImageExport).S3),
 		OwnerReferences: []metav1.OwnerReference{
 			{
 				APIVersion:         clusterImage.APIVersion,
@@ -445,6 +468,9 @@ func (r *ClusterImageReconciler) updateClusterImageExportStatus(ctx context.Cont
 	anyMaxRetries := false
 
 	for _, ci := range clusterImageList.Items {
+		if !metav1.IsControlledBy(&ci, clusterImageExport) {
+			continue
+		}
 		switch ci.Status.Progress {
 		case shared.STATUS_SUCCESS, shared.STATUS_PRESENT:
 			// These statuses are considered completed
@@ -580,14 +606,17 @@ func (r *ClusterImageReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
+func (r *ClusterImageReconciler) uncached() client.Reader {
+	if r.jobReader == nil {
+		return r.Client
+	}
+	return r.jobReader
+}
+
 // activeBackupJobs counts unfinished backup Jobs of all images except self.
 func (r *ClusterImageReconciler) activeBackupJobs(ctx context.Context, self *raczylocomv1.ClusterImage) (int, error) {
-	reader := r.jobReader
-	if reader == nil {
-		reader = r.Client
-	}
 	jobs := &v1batch.JobList{}
-	if err := reader.List(ctx, jobs, client.MatchingLabels{shared.LABEL_APP: "image-export"}); err != nil {
+	if err := r.uncached().List(ctx, jobs, client.MatchingLabels{shared.LABEL_APP: "image-export"}); err != nil {
 		return 0, fmt.Errorf("failed to list backup jobs: %w", err)
 	}
 

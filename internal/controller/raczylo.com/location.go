@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -42,6 +43,17 @@ func childLocation(child *raczylocomv1.ClusterImage, export *raczylocomv1.Cluste
 	return location
 }
 
+// workerHome is the working directory of the worker image.
+const workerHome = "/home/runner"
+
+// regionEnv tells the worker which region an S3 store is in.
+func regionEnv(s3 *raczylocomv1.S3Location) []corev1.EnvVar {
+	if s3 == nil || s3.Region == "" {
+		return nil
+	}
+	return []corev1.EnvVar{{Name: "AWS_REGION", Value: s3.Region}, {Name: "AWS_DEFAULT_REGION", Value: s3.Region}}
+}
+
 // exportDirectory is the directory or S3 URL that holds one export's images.
 func exportDirectory(location raczylocomv1.StorageLocation, exportName string) string {
 	directory := location.BasePath + "/" + exportName + "/"
@@ -70,7 +82,10 @@ func overlaps(a, b raczylocomv1.StorageLocation, aName, bName string) bool {
 		if location.Target == shared.STORAGE_S3 {
 			return directory
 		}
-		return strings.TrimSuffix(path.Clean("/"+directory), "/") + "/"
+		if !path.IsAbs(directory) {
+			directory = path.Join(workerHome, directory)
+		}
+		return strings.TrimSuffix(path.Clean(directory), "/") + "/"
 	}
 	first, second := comparable(a, aName), comparable(b, bName)
 	return strings.HasPrefix(first, second) || strings.HasPrefix(second, first)
@@ -172,10 +187,6 @@ func (r *ClusterImageExportReconciler) removableLocations(ctx context.Context, e
 
 	var removable []raczylocomv1.StorageLocation
 	for _, location := range recordedLocations(export) {
-		// A bucket with "/" would choose a path, and the API never produces one here.
-		if location.S3 != nil && strings.Contains(location.S3.Bucket, "/") && !equality.Semantic.DeepEqual(location, exportLocation(export)) {
-			continue
-		}
 		if owner := usedBy(location); owner != "" {
 			log.FromContext(ctx).Info("Keeping images that another export can own",
 				"directory", exportDirectory(location, export.Name), "otherExport", owner)

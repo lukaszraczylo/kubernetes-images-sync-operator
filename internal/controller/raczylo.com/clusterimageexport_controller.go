@@ -217,14 +217,13 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 	successCount := 0
 	failedCount := 0
 	pendingCount := 0
-	clusterImageList := &raczylocomv1.ClusterImageList{}
-	if err := r.List(ctx, clusterImageList, client.InNamespace(clusterImageExport.Namespace),
-		client.MatchingFields{shared.FIELD_EXPORT_NAME: clusterImageExport.Name}); err != nil {
-		l.Error(err, "unable to list ClusterImages")
+	// Any ClusterImage can name an export; only its own count.
+	children, err := r.exportChildren(ctx, clusterImageExport)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	for _, ci := range clusterImageList.Items {
+	for _, ci := range children {
 		switch ci.Status.Progress {
 		case shared.STATUS_SUCCESS, shared.STATUS_PRESENT:
 			successCount++
@@ -538,21 +537,6 @@ func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, cluste
 
 	mergedAnnotations[exportUIDAnnotation] = string(clusterImageExport.UID)
 
-	// Set up environment variables for AWS configuration
-	envVars := []corev1.EnvVar{}
-	if clusterImageExport.Spec.Storage.StorageTarget == shared.STORAGE_S3 {
-		if clusterImageExport.Spec.Storage.S3.Region != "" {
-			envVars = append(envVars, corev1.EnvVar{
-				Name:  "AWS_REGION",
-				Value: clusterImageExport.Spec.Storage.S3.Region,
-			})
-			envVars = append(envVars, corev1.EnvVar{
-				Name:  "AWS_DEFAULT_REGION",
-				Value: clusterImageExport.Spec.Storage.S3.Region,
-			})
-		}
-	}
-
 	jobParams := shared.JobParams{
 		Name:                    cleanupJobName(clusterImageExport),
 		Namespace:               clusterImageExport.Namespace,
@@ -563,7 +547,7 @@ func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, cluste
 		ImagePullSecrets:        clusterImageExport.Spec.ImagePullSecrets,
 		BackoffLimit:            &backoffLimit,
 		TTLSecondsAfterFinished: &ttlSecondsAfterFinished,
-		EnvVars:                 envVars,
+		EnvVars:                 regionEnv(exportLocation(clusterImageExport).S3),
 	}
 
 	cleanupJob := shared.CreateJob(jobParams, func(raczylocomv1.ClusterImageExport) []string { return nil })

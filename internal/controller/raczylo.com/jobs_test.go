@@ -39,6 +39,7 @@ func (s *ControllerTestSuite) pendingImage() *raczylocomv1.ClusterImage {
 func (s *ControllerTestSuite) reconcilePending(objs ...client.Object) string {
 	export := s.createClusterImageExport("exp", func(e *raczylocomv1.ClusterImageExport) { e.Spec.MaxConcurrentJobs = 1 })
 	next := s.pendingImage()
+	next.OwnerReferences = []metav1.OwnerReference{{Kind: export.Kind, Name: export.Name, UID: export.UID, Controller: ptr.To(true)}}
 	c := s.newFakeClient(append(objs, export, next)...)
 	r := &ClusterImageReconciler{Client: c, Scheme: s.scheme}
 	_, err := r.Reconcile(s.ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(next)})
