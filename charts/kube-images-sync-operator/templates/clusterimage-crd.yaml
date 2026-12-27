@@ -100,6 +100,17 @@ spec:
                 additionalProperties:
                   type: string
                 type: object
+              s3:
+                description: S3 records the store of an S3 export. The operator fills
+                  it in.
+                properties:
+                  bucket:
+                    type: string
+                  endpoint:
+                    type: string
+                  region:
+                    type: string
+                type: object
               sha:
                 type: string
               storage:

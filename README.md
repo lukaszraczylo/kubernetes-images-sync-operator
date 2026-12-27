@@ -69,6 +69,15 @@ spec:
   maxConcurrentJobs: 1
 ```
 
+## Changing the destination
+
+A change of `storage.target`, `basePath`, S3 `bucket`, `region` or `endpoint` exports the images again to the new destination. An image with a running job changes after the job ends.
+
+The operator does not delete the old copies at the time of the change. It lists the old destinations in `status.previousLocations` and removes them when you delete the `ClusterImageExport`.
+
+* The cleanup uses the credentials in the current `spec.storage.s3`. They must have delete access to old buckets too, or the cleanup Job fails.
+* The operator keeps a directory if another `ClusterImageExport` uses the same, a parent or a child directory, now or before. This also applies to the current destination. You must delete such data by hand.
+
 ## Automatic Cleanup (TTL & Retention)
 
 To prevent old exports from accumulating, you can configure automatic cleanup using TTL (time-based) or retention policies (count-based).

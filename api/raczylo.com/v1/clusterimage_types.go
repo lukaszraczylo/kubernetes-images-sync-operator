@@ -22,6 +22,16 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
+// S3Location identifies the S3 store that holds an export.
+type S3Location struct {
+	// +kubebuilder:validation:Optional
+	Bucket string `json:"bucket,omitempty"`
+	// +kubebuilder:validation:Optional
+	Region string `json:"region,omitempty"`
+	// +kubebuilder:validation:Optional
+	Endpoint string `json:"endpoint,omitempty"`
+}
+
 // ClusterImageSpec defines the desired state of ClusterImage
 // +kubebuilder:printcolumn:name="Image",type="string",JSONPath=".spec.image"
 // +kubebuilder:printcolumn:name="Tag",type="string",JSONPath=".spec.tag"
@@ -42,6 +52,9 @@ type ClusterImageSpec struct {
 	JobAnnotations map[string]string `json:"jobAnnotations,omitempty"`
 	// +kubebuilder:validation:Optional
 	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
+	// S3 records the store of an S3 export. The operator fills it in.
+	// +kubebuilder:validation:Optional
+	S3 *S3Location `json:"s3,omitempty"`
 }
 
 // ClusterImageStatus defines the observed state of ClusterImage

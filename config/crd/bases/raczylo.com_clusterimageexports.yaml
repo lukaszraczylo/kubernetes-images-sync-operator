@@ -204,6 +204,33 @@ spec:
               completedImages:
                 description: Number of images that have completed export
                 type: integer
+              previousLocations:
+                description: PreviousLocations lists earlier destinations. Their images
+                  stay until the export is deleted.
+                items:
+                  description: StorageLocation identifies where an export wrote its
+                    images.
+                  properties:
+                    basePath:
+                      type: string
+                    s3:
+                      description: S3Location identifies the S3 store that holds an
+                        export.
+                      properties:
+                        bucket:
+                          type: string
+                        endpoint:
+                          type: string
+                        region:
+                          type: string
+                      type: object
+                    target:
+                      type: string
+                  required:
+                  - basePath
+                  - target
+                  type: object
+                type: array
               progress:
                 type: string
               totalImages:

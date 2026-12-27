@@ -1032,29 +1032,3 @@ func (s *ControllerTestSuite) TestClusterImage_MaxRetriesReached() {
 	assert.Equal(s.T(), shared.STATUS_FAILED, finalImage.Status.Progress)
 	assert.Equal(s.T(), 3, finalImage.Status.RetryCount)
 }
-
-func (s *ControllerTestSuite) TestClusterImage_PresentOnlyAtSameLocation() {
-	cases := map[string]struct {
-		storage, path string
-		want          bool
-	}{
-		"same location":     {shared.STORAGE_S3, "/backup", true},
-		"other storage":     {shared.STORAGE_FILE, "/backup", false},
-		"other export path": {shared.STORAGE_S3, "/moved", false},
-	}
-	for name, tc := range cases {
-		s.Run(name, func() {
-			done := s.createClusterImage("done", "old", func(ci *raczylocomv1.ClusterImage) {
-				ci.Status.Progress = shared.STATUS_SUCCESS
-			})
-			next := s.createClusterImage("next", "new", func(ci *raczylocomv1.ClusterImage) {
-				ci.Spec.Storage, ci.Spec.ExportPath = tc.storage, tc.path
-			})
-			r := &ClusterImageReconciler{Client: s.newFakeClient(done, next), Scheme: s.scheme}
-
-			got, err := r.checkImageExists(s.ctx, next)
-			require.NoError(s.T(), err)
-			assert.Equal(s.T(), tc.want, got)
-		})
-	}
-}

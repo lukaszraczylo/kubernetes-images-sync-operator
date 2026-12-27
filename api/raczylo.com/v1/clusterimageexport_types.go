@@ -98,6 +98,14 @@ type ClusterImageExportSpec struct {
 	Retention *RetentionPolicy `json:"retention,omitempty"`
 }
 
+// StorageLocation identifies where an export wrote its images.
+type StorageLocation struct {
+	Target   string `json:"target"`
+	BasePath string `json:"basePath"`
+	// +kubebuilder:validation:Optional
+	S3 *S3Location `json:"s3,omitempty"`
+}
+
 // ClusterImageExportStatus defines the observed state of ClusterImageExport
 type ClusterImageExportStatus struct {
 	Progress string `json:"progress,omitempty"`
@@ -107,6 +115,9 @@ type ClusterImageExportStatus struct {
 	CompletedImages int `json:"completedImages,omitempty"`
 	// CompletedAt is the timestamp when the export completed (SUCCESS or FAILED)
 	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
+	// PreviousLocations lists earlier destinations. Their images stay until the export is deleted.
+	// +kubebuilder:validation:Optional
+	PreviousLocations []StorageLocation `json:"previousLocations,omitempty"`
 }
 
 // +kubebuilder:object:root=true

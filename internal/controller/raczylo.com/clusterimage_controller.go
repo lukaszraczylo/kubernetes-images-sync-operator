@@ -10,6 +10,7 @@ import (
 	"github.com/go-logr/logr"
 	v1batch "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -591,18 +592,17 @@ func (r *ClusterImageReconciler) removeAllJobsAndContainers(ctx context.Context,
 	return nil
 }
 
+// checkImageExists reports whether this export already wrote the image to the same destination.
 func (r *ClusterImageReconciler) checkImageExists(ctx context.Context, clusterImage *raczylocomv1.ClusterImage) (bool, error) {
 	clusterImageList := &raczylocomv1.ClusterImageList{}
-	if err := r.List(ctx, clusterImageList); err != nil {
+	if err := r.List(ctx, clusterImageList, client.InNamespace(clusterImage.Namespace)); err != nil {
 		return false, err
 	}
 
 	for _, ci := range clusterImageList.Items {
-		if ci.Spec.FullName == clusterImage.Spec.FullName && ci.Name != clusterImage.Name &&
-			ci.Spec.Storage == clusterImage.Spec.Storage && ci.Spec.ExportPath == clusterImage.Spec.ExportPath {
-			if ci.Status.Progress == shared.STATUS_SUCCESS || ci.Status.Progress == shared.STATUS_PRESENT || ci.Status.Progress == shared.STATUS_RUNNING {
-				return true, nil
-			}
+		if ci.Name != clusterImage.Name && sameDestination(&ci, clusterImage) &&
+			(ci.Status.Progress == shared.STATUS_SUCCESS || ci.Status.Progress == shared.STATUS_PRESENT) {
+			return true, nil
 		}
 	}
 
@@ -612,4 +612,15 @@ func (r *ClusterImageReconciler) checkImageExists(ctx context.Context, clusterIm
 	}
 
 	return false, nil
+}
+
+// sameDestination compares what decides the archive's address. A child owned by
+// another export object does not count: deleting that export removes its archive.
+func sameDestination(a, b *raczylocomv1.ClusterImage) bool {
+	return a.Spec.FullName == b.Spec.FullName &&
+		a.Spec.ExportName == b.Spec.ExportName &&
+		a.Spec.ExportPath == b.Spec.ExportPath &&
+		a.Spec.Storage == b.Spec.Storage &&
+		equality.Semantic.DeepEqual(a.Spec.S3, b.Spec.S3) &&
+		equality.Semantic.DeepEqual(metav1.GetControllerOf(a), metav1.GetControllerOf(b))
 }

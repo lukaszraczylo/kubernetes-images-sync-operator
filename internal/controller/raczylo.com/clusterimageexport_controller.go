@@ -200,6 +200,7 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 				ExportPath:       clusterImageExport.Spec.BasePath,
 				JobAnnotations:   clusterImageExport.Spec.JobAnnotations,
 				ImagePullSecrets: clusterImageExport.Spec.ImagePullSecrets,
+				S3:               exportLocation(clusterImageExport).S3,
 			},
 		}
 
@@ -274,16 +275,19 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 // syncClusterImages applies the export spec to existing children and reports
 // whether any child was deleted to be exported again.
 func (r *ClusterImageExportReconciler) syncClusterImages(ctx context.Context, export *raczylocomv1.ClusterImageExport) (bool, error) {
-	children := &raczylocomv1.ClusterImageList{}
-	if err := r.List(ctx, children, client.InNamespace(export.Namespace),
-		client.MatchingFields{shared.FIELD_EXPORT_NAME: export.Name}); err != nil {
-		return false, fmt.Errorf("failed to list ClusterImages: %w", err)
+	children, err := r.exportChildren(ctx, export)
+	if err != nil {
+		return false, err
+	}
+	// Recorded before any delete, or the old location would be lost.
+	if err := r.rememberLocations(ctx, export, children); err != nil {
+		return false, fmt.Errorf("failed to record previous locations: %w", err)
 	}
 
 	replaced := false
-	for _, child := range children.Items {
-		moved := child.Spec.Storage != export.Spec.Storage.StorageTarget || child.Spec.ExportPath != export.Spec.BasePath
-		if moved {
+	current := exportLocation(export)
+	for _, child := range children {
+		if !equality.Semantic.DeepEqual(childLocation(&child, export), current) {
 			// A running job holds a parallelism slot that only its own completion releases.
 			if child.Status.Progress == shared.STATUS_RUNNING || child.Status.Progress == shared.STATUS_RETRYING {
 				continue
@@ -297,9 +301,11 @@ func (r *ClusterImageExportReconciler) syncClusterImages(ctx context.Context, ex
 		}
 
 		if equality.Semantic.DeepEqual(child.Spec.JobAnnotations, export.Spec.JobAnnotations) &&
-			equality.Semantic.DeepEqual(child.Spec.ImagePullSecrets, export.Spec.ImagePullSecrets) {
+			equality.Semantic.DeepEqual(child.Spec.ImagePullSecrets, export.Spec.ImagePullSecrets) &&
+			equality.Semantic.DeepEqual(child.Spec.S3, current.S3) {
 			continue
 		}
+		child.Spec.S3 = current.S3
 		child.Spec.JobAnnotations = export.Spec.JobAnnotations
 		child.Spec.ImagePullSecrets = export.Spec.ImagePullSecrets
 		if err := r.Update(ctx, &child); client.IgnoreNotFound(err) != nil {
@@ -391,6 +397,14 @@ func (r *ClusterImageExportReconciler) handleDeletion(ctx context.Context, clust
 	l := log.FromContext(ctx)
 
 	if controllerutil.ContainsFinalizer(clusterImageExport, clusterImageExportFinalizer) {
+		children, err := r.exportChildren(ctx, clusterImageExport)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.rememberLocations(ctx, clusterImageExport, children); err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to record previous locations: %w", err)
+		}
+
 		// Delete all associated ClusterImages first
 		if err := r.deleteAssociatedClusterImages(ctx, clusterImageExport); err != nil {
 			l.Error(err, "Failed to delete associated ClusterImages")
@@ -437,6 +451,22 @@ func (r *ClusterImageExportReconciler) deleteAssociatedClusterImages(ctx context
 	return nil
 }
 
+// cleanupCommand removes one location with the credentials of the current spec.
+func cleanupCommand(export *raczylocomv1.ClusterImageExport, location raczylocomv1.StorageLocation) string {
+	directory := shared.ShellQuote(exportDirectory(location, export.Name))
+	if location.S3 == nil {
+		return "./worker cleanup -- " + directory
+	}
+	s3 := export.Spec.Storage.S3
+	s3.Endpoint = location.S3.Endpoint
+	params := shared.SetupS3Params(s3)
+	// AWS_REGION holds the current region only.
+	if location.S3.Region != "" && location.S3.Region != export.Spec.Storage.S3.Region {
+		params = append(params, "--region="+shared.ShellQuote(location.S3.Region))
+	}
+	return "./worker cleanup " + strings.Join(params, " ") + " -- " + directory
+}
+
 // cleanupJobName is unique per export instance and fits the 63 character job-name label.
 func cleanupJobName(export *raczylocomv1.ClusterImageExport) string {
 	// #nosec G401 - MD5 used for non-cryptographic unique identifier generation, not security
@@ -450,20 +480,16 @@ func cleanupJobName(export *raczylocomv1.ClusterImageExport) string {
 
 func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, clusterImageExport *raczylocomv1.ClusterImageExport) error {
 	l := log.FromContext(ctx)
-	defaultCommands := []string{}
-
-	switch clusterImageExport.Spec.Storage.StorageTarget {
-	case shared.STORAGE_S3:
-		s3Params := shared.SetupS3Params(clusterImageExport.Spec.Storage.S3)
-		additionalCommands := []string{
-			"./worker cleanup " + strings.Join(s3Params, " ") + " -- " + shared.ShellQuote("s3://"+clusterImageExport.Spec.Storage.S3.Bucket+clusterImageExport.Spec.BasePath+"/"+clusterImageExport.Name+"/"),
-		}
-		defaultCommands = append(defaultCommands, additionalCommands...)
-	case shared.STORAGE_FILE:
-		additionalCommands := []string{
-			"./worker cleanup -- " + shared.ShellQuote(clusterImageExport.Spec.BasePath+"/"+clusterImageExport.Name+"/"),
-		}
-		defaultCommands = append(defaultCommands, additionalCommands...)
+	locations, err := r.removableLocations(ctx, clusterImageExport)
+	if err != nil {
+		return err
+	}
+	if len(locations) == 0 {
+		return nil
+	}
+	defaultCommands := make([]string, 0, len(locations))
+	for _, location := range locations {
+		defaultCommands = append(defaultCommands, cleanupCommand(clusterImageExport, location))
 	}
 
 	// Set up the cleanup job with retry limits and TTL
