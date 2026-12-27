@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -76,4 +78,34 @@ func TestAssumeRoleARN(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCopyLocal(t *testing.T) {
+	dir := t.TempDir()
+	source, destination := filepath.Join(dir, "source.tar"), filepath.Join(dir, "backup", "image.tar")
+	if err := os.WriteFile(source, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertBackup := func(want string) {
+		t.Helper()
+		got, err := os.ReadFile(destination)
+		if err != nil || string(got) != want {
+			t.Fatalf("backup = %q, %v, want %q", got, err, want)
+		}
+		entries, err := os.ReadDir(filepath.Dir(destination))
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("entries = %v, %v, want only the backup", entries, err)
+		}
+	}
+
+	if err := copyLocal(source, destination); err != nil {
+		t.Fatal(err)
+	}
+	assertBackup("new")
+
+	// A directory opens but cannot be read, so the copy fails midway.
+	if err := copyLocal(dir, destination); err == nil {
+		t.Fatal("copy of a directory succeeded")
+	}
+	assertBackup("new")
 }

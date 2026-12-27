@@ -271,19 +271,46 @@ func copyLocal(source, destination string) error {
 		return fmt.Errorf("failed to stat source file: %w", err)
 	}
 
-	// Create destination file
-	dstFile, err := os.OpenFile(destination, os.O_RDWR|os.O_CREATE|os.O_TRUNC, srcInfo.Mode()) // #nosec G304 -- destination path is provided by operator via CLI args
-	if err != nil {
-		return fmt.Errorf("failed to create destination file: %w", err)
-	}
-	defer func() { _ = dstFile.Close() }()
-
-	// Copy content
-	if _, err := io.Copy(dstFile, srcFile); err != nil {
-		return fmt.Errorf("failed to copy file content: %w", err)
+	if err := replaceFile(destination, srcFile, srcInfo.Mode().Perm()); err != nil {
+		return err
 	}
 
 	fmt.Printf("Copied %s to %s\n", source, destination)
+	return nil
+}
+
+// replaceFile writes content beside destination first, so a failed copy keeps the old backup.
+func replaceFile(destination string, content io.Reader, mode os.FileMode) (err error) {
+	if info, statErr := os.Stat(destination); statErr == nil {
+		mode = info.Mode().Perm()
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(destination), ".worker-*.part")
+	if err != nil {
+		return fmt.Errorf("failed to create destination file: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+
+	// Some network filesystems refuse chmod; the file then stays private.
+	_ = tmp.Chmod(mode)
+
+	if _, err := io.Copy(tmp, content); err != nil {
+		return fmt.Errorf("failed to copy file content: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fmt.Errorf("failed to sync destination file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("failed to close destination file: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), destination); err != nil {
+		return fmt.Errorf("failed to replace destination file: %w", err)
+	}
 	return nil
 }
 
