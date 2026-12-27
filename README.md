@@ -17,7 +17,7 @@ Operator installation
 
 ```
 helm repo add raczylo https://lukaszraczylo.github.io/helm-charts/
-helm install raczylo/kube-images-sync
+helm install kube-images-sync raczylo/kube-images-sync
 ```
 
 ## Starting the backup
@@ -61,13 +61,17 @@ spec:
       region: us-west-2
       accessKey: yyy
       secretKey: zzz
-    # Endpoint allows you to direct the backup to your own S3 compatible endpoint like minio
-    # endpoint: http://127.0.0.1:8010
-    # secretName: my-secret-in-cluster # Not ready yet
-    # useRole: true # Current role to be used instead of access / secret keys
-    # roleARN: my-awesome-role # Instead of picking the default role, use the specified one
+      # Endpoint allows you to direct the backup to your own S3 compatible endpoint like minio
+      # endpoint: http://127.0.0.1:8010
+      # secretName: my-secret-in-cluster # Not ready yet
+      # useRole: true # Current role to be used instead of access / secret keys
+      # roleARN: my-awesome-role # Instead of picking the default role, use the specified one
   maxConcurrentJobs: 1
 ```
+
+## Jobs in other namespaces
+
+Backup and cleanup Jobs run in the namespace of the `ClusterImageExport`. A Job uses the ServiceAccount with the name of the operator ServiceAccount if that namespace has one. If not, it uses `default`. To give Jobs an IAM role there, create a ServiceAccount with the operator's name and add the role annotation.
 
 ## Changing the destination
 
@@ -166,6 +170,8 @@ Read these before you upgrade from a release that does not have this section.
 
 * **TTL and retention apply only to new exports.** An export from the earlier release never gets `status.completedAt` from the upgrade, so TTL and retention do not delete it. Delete it by hand. An export that already has `status.completedAt` keeps its TTL and retention.
 * **Images that another export depends on stay in storage.** Earlier releases marked an image `PRESENT` if any export had it, so only one export holds the archive. The operator sets `status.keepImages` on that export. TTL and retention do not delete it. If you delete it by hand, its images stay in storage.
+* **The default worker image changes.** Earlier charts set `workerImage` to `0.5.54`. The default is now the worker of the chart release. A `workerImage` that you set yourself stays. With `helm upgrade --reuse-values`, set `controllerManager.manager.env.workerImage=""`.
+* **`helm uninstall` keeps the CRDs.** Your `ClusterImageExport` and `ClusterImage` objects stay. Delete the objects and then the CRDs by hand if you want them gone.
 * **One export does not skip images of another export.** Each export now writes a complete copy, so storage use can grow.
 * **A change of destination exports the images again.** See [Changing the destination](#changing-the-destination).
 * **A `FILE` `basePath` that starts with `s3://` is a local path.** The worker does not send it to S3.
