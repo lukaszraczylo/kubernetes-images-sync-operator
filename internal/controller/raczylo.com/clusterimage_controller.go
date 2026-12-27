@@ -593,7 +593,8 @@ func (r *ClusterImageReconciler) checkImageExists(ctx context.Context, clusterIm
 	}
 
 	for _, ci := range clusterImageList.Items {
-		if ci.Spec.FullName == clusterImage.Spec.FullName && ci.Name != clusterImage.Name {
+		if ci.Spec.FullName == clusterImage.Spec.FullName && ci.Name != clusterImage.Name &&
+			ci.Spec.Storage == clusterImage.Spec.Storage && ci.Spec.ExportPath == clusterImage.Spec.ExportPath {
 			if ci.Status.Progress == shared.STATUS_SUCCESS || ci.Status.Progress == shared.STATUS_PRESENT || ci.Status.Progress == shared.STATUS_RUNNING {
 				return true, nil
 			}
