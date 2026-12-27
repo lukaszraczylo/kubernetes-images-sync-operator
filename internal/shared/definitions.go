@@ -48,17 +48,32 @@ type ContainersList struct {
 	Containers []Container `json:"containers"`
 }
 
+// RemoveDuplicates keeps one container per image, tag and digest, the identity of a ClusterImage.
 func RemoveDuplicates(containersList ContainersList) ContainersList {
-	// remove duplicates from the list
-	encountered := map[Container]bool{}
+	type identity struct{ image, tag, sha string }
+	encountered := map[identity]bool{}
 	result := ContainersList{}
-	for v := range containersList.Containers {
-		if !encountered[containersList.Containers[v]] {
-			encountered[containersList.Containers[v]] = true
-			result.Containers = append(result.Containers, containersList.Containers[v])
+	for _, c := range containersList.Containers {
+		key := identity{c.Image, c.Tag, c.Sha}
+		if !encountered[key] {
+			encountered[key] = true
+			result.Containers = append(result.Containers, c)
 		}
 	}
 	return result
+}
+
+// repository is the reference without tag and digest. Container.Image stops at a
+// registry port, and changing that would rename existing ClusterImages.
+func repository(c Container) string {
+	if c.FullName == "" {
+		return c.Image
+	}
+	name, _, _ := strings.Cut(c.FullName, "@")
+	if colon := strings.LastIndex(name, ":"); colon > strings.LastIndex(name, "/") {
+		return name[:colon]
+	}
+	return name
 }
 
 func RemoveExcludedImages(containers ContainersList, excludes []string) ContainersList {
@@ -67,7 +82,7 @@ func RemoveExcludedImages(containers ContainersList, excludes []string) Containe
 	for _, container := range containers.Containers {
 		excluded := false
 		for _, exclude := range excludes {
-			if strings.Contains(strings.ToLower(container.Image), strings.ToLower(exclude)) {
+			if strings.Contains(strings.ToLower(repository(container)), strings.ToLower(exclude)) {
 				excluded = true
 				break
 			}
@@ -85,7 +100,7 @@ func IncludeOnlyImages(containers ContainersList, includes []string) ContainersL
 	for _, container := range containers.Containers {
 		included := false
 		for _, include := range includes {
-			if strings.Contains(strings.ToLower(container.Image), strings.ToLower(include)) {
+			if strings.Contains(strings.ToLower(repository(container)), strings.ToLower(include)) {
 				included = true
 				break
 			}

@@ -77,7 +77,7 @@ func ProcessContainerName(containerName string) (Container, error) {
 
 	if len(parts) == 2 {
 		shaParts := strings.SplitN(parts[1], ":", 2)
-		if len(shaParts) != 2 || (shaParts[0] != "sha" && shaParts[0] != "sha256") {
+		if len(shaParts) != 2 || (shaParts[0] != "sha" && shaParts[0] != "sha256" && shaParts[0] != "sha512") {
 			return cnt, fmt.Errorf("invalid SHA format: %s", parts[1])
 		}
 		cnt.Sha = parts[1]
