@@ -31,6 +31,7 @@ type ClusterImageExportReconciler struct {
 	client.Client
 	Scheme         *runtime.Scheme
 	podAnnotations map[string]string
+	apiReader      client.Reader // uncached, so ServiceAccounts need only get
 }
 
 func (r *ClusterImageExportReconciler) InjectPodAnnotations(annotations map[string]string) {
@@ -384,6 +385,7 @@ func (r *ClusterImageExportReconciler) updateStatusWithRetry(ctx context.Context
 // SetupWithManager sets up the controller with the Manager.
 
 func (r *ClusterImageExportReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.apiReader = mgr.GetAPIReader()
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&raczylocomv1.ClusterImageExport{}).
 		Owns(&raczylocomv1.ClusterImage{}).
@@ -573,13 +575,22 @@ func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, cluste
 
 	mergedAnnotations[exportUIDAnnotation] = string(clusterImageExport.UID)
 
+	reader := r.apiReader
+	if reader == nil {
+		reader = r.Client
+	}
+	serviceAccount, err := jobServiceAccount(ctx, reader, clusterImageExport.Namespace)
+	if err != nil {
+		return err
+	}
+
 	jobParams := shared.JobParams{
 		Name:                    cleanupJobName(clusterImageExport),
 		Namespace:               clusterImageExport.Namespace,
 		Image:                   shared.BACKUP_JOB_IMAGE,
 		Commands:                defaultCommands,
 		Annotations:             mergedAnnotations,
-		ServiceAccount:          "",
+		ServiceAccount:          serviceAccount,
 		ImagePullSecrets:        clusterImageExport.Spec.ImagePullSecrets,
 		BackoffLimit:            &backoffLimit,
 		TTLSecondsAfterFinished: &ttlSecondsAfterFinished,

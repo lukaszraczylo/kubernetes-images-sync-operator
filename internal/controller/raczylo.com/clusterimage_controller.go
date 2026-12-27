@@ -39,8 +39,9 @@ type ClusterImageReconciler struct {
 // # additional RBAC rules - create and manage jobs
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;update;patch;delete;deletecollection
-// add access to secrets
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get
+
+// Reconcile drives one image from PENDING to a finished backup.
 func (r *ClusterImageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	l := log.FromContext(ctx)
 
@@ -406,13 +407,18 @@ func (r *ClusterImageReconciler) createBackupJob(ctx context.Context, clusterIma
 		mergedAnnotations[k] = v
 	}
 
+	serviceAccount, err := jobServiceAccount(ctx, r.uncached(), clusterImage.Namespace)
+	if err != nil {
+		return err
+	}
+
 	jobParams := shared.JobParams{
 		Name:             fmt.Sprintf("img-export-%s", clusterImage.Name),
 		Namespace:        clusterImage.Namespace,
 		Image:            shared.BACKUP_JOB_IMAGE,
 		Annotations:      mergedAnnotations,
 		Commands:         defaultCommands,
-		ServiceAccount:   "",
+		ServiceAccount:   serviceAccount,
 		ImagePullSecrets: clusterImage.Spec.ImagePullSecrets,
 		EnvVars:          regionEnv(childLocation(clusterImage, clusterImageExport).S3),
 		OwnerReferences: []metav1.OwnerReference{
