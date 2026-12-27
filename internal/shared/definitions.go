@@ -57,15 +57,31 @@ type Container struct {
 
 type ContainersList struct {
 	Containers []Container `json:"containers"`
+	Skipped    []string    `json:"skipped,omitempty"` // references that do not parse
 }
 
-// RemoveDuplicates keeps one container per image, tag and digest, the identity of a ClusterImage.
+// Identity is what a ClusterImage name is made of. Earlier releases split the
+// reference at the first ":", also at a registry port. A change renames children.
+func (c Container) Identity() (image, tag, sha string) {
+	name, _, _ := strings.Cut(c.FullName, "@")
+	if c.FullName == "" {
+		return c.Image, c.Tag, c.Sha
+	}
+	image, tag, _ = strings.Cut(name, ":")
+	if tag == "" && c.Sha == "" {
+		tag = DEFAULT_IMAGE_TAG
+	}
+	return image, tag, c.Sha
+}
+
+// RemoveDuplicates keeps one container per ClusterImage identity.
 func RemoveDuplicates(containersList ContainersList) ContainersList {
 	type identity struct{ image, tag, sha string }
 	encountered := map[identity]bool{}
-	result := ContainersList{}
+	result := ContainersList{Skipped: containersList.Skipped}
 	for _, c := range containersList.Containers {
-		key := identity{c.Image, c.Tag, c.Sha}
+		image, tag, sha := c.Identity()
+		key := identity{image, tag, sha}
 		if !encountered[key] {
 			encountered[key] = true
 			result.Containers = append(result.Containers, c)
@@ -89,7 +105,7 @@ func repository(c Container) string {
 
 func RemoveExcludedImages(containers ContainersList, excludes []string) ContainersList {
 	// remove excluded images from the list
-	result := ContainersList{}
+	result := ContainersList{Skipped: containers.Skipped}
 	for _, container := range containers.Containers {
 		excluded := false
 		for _, exclude := range excludes {
@@ -107,7 +123,7 @@ func RemoveExcludedImages(containers ContainersList, excludes []string) Containe
 
 func IncludeOnlyImages(containers ContainersList, includes []string) ContainersList {
 	// include only images from the list
-	result := ContainersList{}
+	result := ContainersList{Skipped: containers.Skipped}
 	for _, container := range containers.Containers {
 		included := false
 		for _, include := range includes {
@@ -139,7 +155,7 @@ func NormalizeImageName(name string) string {
 
 // filterOnlyFromNamespaces filters out containers from namespaces that are not in the list
 func FilterOnlyFromNamespaces(containers ContainersList, namespaces []string) ContainersList {
-	result := ContainersList{}
+	result := ContainersList{Skipped: containers.Skipped}
 	for _, container := range containers.Containers {
 		for _, namespace := range namespaces {
 			if container.ImageNamespace == namespace {
@@ -152,7 +168,7 @@ func FilterOnlyFromNamespaces(containers ContainersList, namespaces []string) Co
 
 // filterOutWholeNamespaces filters out containers from namespaces that are in the list
 func FilterOutWholeNamespaces(containers ContainersList, namespaces []string) ContainersList {
-	result := ContainersList{}
+	result := ContainersList{Skipped: containers.Skipped}
 	for _, container := range containers.Containers {
 		excluded := false
 		for _, namespace := range namespaces {

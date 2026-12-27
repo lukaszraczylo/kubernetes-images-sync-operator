@@ -24,7 +24,17 @@ type JobParams struct {
 	ImagePullSecrets        []corev1.LocalObjectReference
 	BackoffLimit            *int32 // Optional: number of retries before marking the job as failed
 	TTLSecondsAfterFinished *int32 // Optional: seconds after which completed/failed job is automatically deleted
+	Claims                  []ClaimMount
 }
+
+// ClaimMount mounts a PersistentVolumeClaim into the exporter container.
+type ClaimMount struct {
+	ClaimName string
+	Path      string
+}
+
+// workerGID is the group of the runner user in the worker image.
+const workerGID = 1001
 
 func CreateJob[T any](params JobParams, setupFunc func(T) []string) *batchv1.Job {
 	volumes := []corev1.Volume{}
@@ -45,6 +55,23 @@ func CreateJob[T any](params JobParams, setupFunc func(T) []string) *batchv1.Job
 				MountPath: fmt.Sprintf("/home/runner/.docker-secret-%d", i),
 				ReadOnly:  true,
 			})
+		}
+	}
+
+	var securityContext *corev1.PodSecurityContext
+	for i, claim := range params.Claims {
+		name := fmt.Sprintf("storage-%d", i)
+		volumes = append(volumes, corev1.Volume{
+			Name: name,
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.ClaimName},
+			},
+		})
+		volumeMounts = append(volumeMounts, corev1.VolumeMount{Name: name, MountPath: claim.Path})
+		// A new volume belongs to root; the worker does not run as root.
+		securityContext = &corev1.PodSecurityContext{
+			FSGroup:             ptr.To(int64(workerGID)),
+			FSGroupChangePolicy: ptr.To(corev1.FSGroupChangeOnRootMismatch),
 		}
 	}
 
@@ -81,6 +108,7 @@ func CreateJob[T any](params JobParams, setupFunc func(T) []string) *batchv1.Job
 					ServiceAccountName: serviceAccount,
 					ImagePullSecrets:   params.ImagePullSecrets,
 					Volumes:            volumes,
+					SecurityContext:    securityContext,
 					Containers: []corev1.Container{
 						{
 							Name:         EXPORTER_CONTAINER,

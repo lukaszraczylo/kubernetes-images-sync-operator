@@ -38,7 +38,7 @@ type ClusterImageReconciler struct {
 // +kubebuilder:rbac:groups=raczylo.com,resources=*/finalizers,verbs=update
 // # additional RBAC rules - create and manage jobs
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;update;patch;delete;deletecollection
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;delete;deletecollection
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get
 
 // Reconcile drives one image from PENDING to a finished backup.
@@ -364,12 +364,16 @@ func (r *ClusterImageReconciler) cleanupJobAndPods(ctx context.Context, job *v1b
 }
 
 func (r *ClusterImageReconciler) createBackupJob(ctx context.Context, clusterImage *raczylocomv1.ClusterImage, clusterImageExport *raczylocomv1.ClusterImageExport) error {
-	normalisedImageName := shared.NormalizeImageName(clusterImage.Spec.FullName)
-
 	image := shared.ShellQuote(clusterImage.Spec.FullName)
-	archive := shared.ShellQuote("/tmp/" + normalisedImageName + ".tar")
-	target := clusterImage.Spec.ExportPath + "/" + clusterImage.Spec.ExportName + "/" + normalisedImageName + ".tar"
-	filePath := shared.ShellQuote(localPath(target))
+	fileName := archiveName(clusterImage) + ".tar"
+	archive := shared.ShellQuote("/tmp/" + fileName)
+	target := clusterImage.Spec.ExportPath + "/" + clusterImage.Spec.ExportName + "/" + fileName
+	filePath := localPath(target)
+	var claims []shared.ClaimMount
+	if claim := childLocation(clusterImage, clusterImageExport).ClaimName; claim != "" {
+		claims = []shared.ClaimMount{{ClaimName: claim, Path: claimRoot}}
+		filePath = claimPath(claimRoot, target)
+	}
 
 	// "--" stops a value that starts with "-" from being read as an option.
 	defaultCommands := []string{
@@ -377,16 +381,25 @@ func (r *ClusterImageReconciler) createBackupJob(ctx context.Context, clusterIma
 		"podman save --quiet -o " + archive + " -- " + image,
 	}
 
+	jobName := fmt.Sprintf("img-export-%s", clusterImage.Name)
+	credentials := s3Credentials{config: clusterImageExport.Spec.Storage.S3}
+	if clusterImage.Spec.Storage == shared.STORAGE_S3 {
+		var err error
+		if credentials, err = newS3Credentials(ctx, r.Client, credentials.config, clusterImage.Namespace, jobName); err != nil {
+			return err
+		}
+	}
+
 	switch clusterImage.Spec.Storage {
 	case shared.STORAGE_S3:
-		s3Params := shared.SetupS3Params(clusterImageExport.Spec.Storage.S3)
+		s3Params := shared.SetupS3Params(credentials.config)
 		additionalCommands := []string{
 			"./worker export " + strings.Join(s3Params, " ") + " -- " + archive + " " + shared.ShellQuote("s3://"+clusterImageExport.Spec.Storage.S3.Bucket+target),
 		}
 		defaultCommands = append(defaultCommands, additionalCommands...)
 	case shared.STORAGE_FILE:
 		additionalCommands := []string{
-			"./worker export -- " + archive + " " + filePath,
+			"./worker export -- " + archive + " " + shared.ShellQuote(filePath),
 		}
 		defaultCommands = append(defaultCommands, additionalCommands...)
 	}
@@ -407,20 +420,24 @@ func (r *ClusterImageReconciler) createBackupJob(ctx context.Context, clusterIma
 		mergedAnnotations[k] = v
 	}
 
+	// It holds the whole spec, S3 keys included.
+	delete(mergedAnnotations, v1.LastAppliedConfigAnnotation)
+
 	serviceAccount, err := jobServiceAccount(ctx, r.uncached(), clusterImage.Namespace)
 	if err != nil {
 		return err
 	}
 
 	jobParams := shared.JobParams{
-		Name:             fmt.Sprintf("img-export-%s", clusterImage.Name),
+		Name:             jobName,
 		Namespace:        clusterImage.Namespace,
 		Image:            shared.BACKUP_JOB_IMAGE,
 		Annotations:      mergedAnnotations,
 		Commands:         defaultCommands,
 		ServiceAccount:   serviceAccount,
 		ImagePullSecrets: clusterImage.Spec.ImagePullSecrets,
-		EnvVars:          regionEnv(childLocation(clusterImage, clusterImageExport).S3),
+		EnvVars:          append(regionEnv(childLocation(clusterImage, clusterImageExport).S3), credentials.env...),
+		Claims:           claims,
 		OwnerReferences: []metav1.OwnerReference{
 			{
 				APIVersion:         clusterImage.APIVersion,
@@ -447,6 +464,10 @@ func (r *ClusterImageReconciler) createBackupJob(ctx context.Context, clusterIma
 		if !metav1.IsControlledBy(existing, clusterImage) {
 			return err
 		}
+		backupJob = existing
+	}
+	if err := credentials.createSecret(ctx, r.Client, backupJob); err != nil {
+		return err
 	}
 
 	clusterImage.Status.Progress = shared.STATUS_RUNNING
@@ -669,6 +690,7 @@ func sameDestination(a, b *raczylocomv1.ClusterImage) bool {
 		a.Spec.ExportName == b.Spec.ExportName &&
 		a.Spec.ExportPath == b.Spec.ExportPath &&
 		a.Spec.Storage == b.Spec.Storage &&
+		a.Spec.ClaimName == b.Spec.ClaimName &&
 		equality.Semantic.DeepEqual(a.Spec.S3, b.Spec.S3) &&
 		equality.Semantic.DeepEqual(metav1.GetControllerOf(a), metav1.GetControllerOf(b))
 }

@@ -60,3 +60,25 @@ func TestProcessContainerNameAcceptsSHA512(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "sha512:abc", c.Sha)
 }
+
+// Child names come from the identity, so it must match what earlier releases stored.
+func TestContainerIdentity(t *testing.T) {
+	for _, tc := range []struct{ ref, image, tag, sha string }{
+		{ref: "nginx", image: "nginx", tag: "latest"},
+		{ref: "reg:5000/app:2", image: "reg", tag: "5000/app:2"},
+		{ref: "reg:5000/app", image: "reg", tag: "5000/app"},
+		{ref: "reg:5000/app@sha256:ab", image: "reg", tag: "5000/app", sha: "sha256:ab"},
+		{ref: "nginx@sha256:ab", image: "nginx", sha: "sha256:ab"},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			c, err := ProcessContainerName(tc.ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			image, tag, sha := c.Identity()
+			if image != tc.image || tag != tc.tag || sha != tc.sha {
+				t.Fatalf("got %q %q %q", image, tag, sha)
+			}
+		})
+	}
+}

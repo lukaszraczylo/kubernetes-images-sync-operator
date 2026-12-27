@@ -11,6 +11,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -22,16 +23,20 @@ type K8sResource interface {
 
 // Wrapper types
 type (
-	DeploymentWrapper appsv1.Deployment
-	JobWrapper        batchv1.Job
-	DaemonSetWrapper  appsv1.DaemonSet
-	CronJobWrapper    batchv1.CronJob
+	DeploymentWrapper  appsv1.Deployment
+	JobWrapper         batchv1.Job
+	DaemonSetWrapper   appsv1.DaemonSet
+	CronJobWrapper     batchv1.CronJob
+	StatefulSetWrapper appsv1.StatefulSet
+	PodWrapper         corev1.Pod
 )
 
 // Implement the K8sResource interface for wrapper types
-func (d *DeploymentWrapper) GetPodSpec() *corev1.PodSpec { return &d.Spec.Template.Spec }
-func (j *JobWrapper) GetPodSpec() *corev1.PodSpec        { return &j.Spec.Template.Spec }
-func (ds *DaemonSetWrapper) GetPodSpec() *corev1.PodSpec { return &ds.Spec.Template.Spec }
+func (d *DeploymentWrapper) GetPodSpec() *corev1.PodSpec  { return &d.Spec.Template.Spec }
+func (j *JobWrapper) GetPodSpec() *corev1.PodSpec         { return &j.Spec.Template.Spec }
+func (ds *DaemonSetWrapper) GetPodSpec() *corev1.PodSpec  { return &ds.Spec.Template.Spec }
+func (s *StatefulSetWrapper) GetPodSpec() *corev1.PodSpec { return &s.Spec.Template.Spec }
+func (p *PodWrapper) GetPodSpec() *corev1.PodSpec         { return &p.Spec }
 func (cj *CronJobWrapper) GetPodSpec() *corev1.PodSpec {
 	return &cj.Spec.JobTemplate.Spec.Template.Spec
 }
@@ -69,10 +74,10 @@ func ProcessContainerName(containerName string) (Container, error) {
 		return cnt, fmt.Errorf("invalid container name format: %s", containerName)
 	}
 
-	imageAndTag := strings.SplitN(parts[0], ":", 2)
-	cnt.Image = imageAndTag[0]
-	if len(imageAndTag) == 2 {
-		cnt.Tag = imageAndTag[1]
+	cnt.Image = parts[0]
+	// A ":" before the last "/" belongs to a registry port.
+	if colon := strings.LastIndex(parts[0], ":"); colon > strings.LastIndex(parts[0], "/") {
+		cnt.Image, cnt.Tag = parts[0][:colon], parts[0][colon+1:]
 	}
 
 	if len(parts) == 2 {
@@ -124,7 +129,8 @@ func processContainer(ctx context.Context, image string, containerNamespace stri
 	default:
 		cnt, err := ProcessContainerName(image)
 		if err != nil {
-			return fmt.Errorf("failed to process container name: %s - %w", image, err)
+			containersList.Skipped = append(containersList.Skipped, image)
+			return nil
 		}
 		cnt.ImageNamespace = containerNamespace
 		containersList.Containers = append(containersList.Containers, cnt)
@@ -132,7 +138,7 @@ func processContainer(ctx context.Context, image string, containerNamespace stri
 	}
 }
 
-func ListAndProcessResources[T K8sResource, L client.ObjectList](ctx context.Context, r client.Client, list L, containersList *ContainersList) error {
+func ListAndProcessResources[T K8sResource, L client.ObjectList](ctx context.Context, r client.Reader, list L, containersList *ContainersList) error {
 	if err := r.List(ctx, list, &client.ListOptions{}); err != nil {
 		return fmt.Errorf("failed to list resources: %w", err)
 	}
@@ -159,6 +165,7 @@ func ListAndProcessResources[T K8sResource, L client.ObjectList](ctx context.Con
 		// Safely append the local results to the main containersList
 		mu.Lock()
 		containersList.Containers = append(containersList.Containers, localContainersList.Containers...)
+		containersList.Skipped = append(containersList.Skipped, localContainersList.Skipped...)
 		mu.Unlock()
 	}
 
@@ -183,6 +190,19 @@ func ListAndProcessResources[T K8sResource, L client.ObjectList](ctx context.Con
 			wg.Add(1)
 			go processItem((*CronJobWrapper)(&typedList.Items[i]), typedList.Items[i].Namespace)
 		}
+	case *appsv1.StatefulSetList:
+		for i := range typedList.Items {
+			wg.Add(1)
+			go processItem((*StatefulSetWrapper)(&typedList.Items[i]), typedList.Items[i].Namespace)
+		}
+	case *corev1.PodList:
+		for i := range typedList.Items {
+			if !barePod(&typedList.Items[i]) {
+				continue
+			}
+			wg.Add(1)
+			go processItem((*PodWrapper)(&typedList.Items[i]), typedList.Items[i].Namespace)
+		}
 	default:
 		return fmt.Errorf("unsupported list type: %T", list)
 	}
@@ -202,6 +222,15 @@ func ListAndProcessResources[T K8sResource, L client.ObjectList](ctx context.Con
 	}
 
 	return nil
+}
+
+// barePod reports a pod that no workload controls and whose image did pull.
+// Static pods are controlled by their Node.
+func barePod(pod *corev1.Pod) bool {
+	if owner := metav1.GetControllerOf(pod); owner != nil && owner.Kind != "Node" {
+		return false
+	}
+	return pod.Status.Phase == corev1.PodRunning || pod.Status.Phase == corev1.PodSucceeded
 }
 
 func SetupIndexers(mgr manager.Manager) error {

@@ -20,6 +20,9 @@ import (
 func exportLocation(export *raczylocomv1.ClusterImageExport) raczylocomv1.StorageLocation {
 	location := raczylocomv1.StorageLocation{Target: export.Spec.Storage.StorageTarget, BasePath: export.Spec.BasePath}
 	if location.Target != shared.STORAGE_S3 {
+		if file := export.Spec.Storage.File; file != nil && location.Target == shared.STORAGE_FILE {
+			location.ClaimName = file.ClaimName
+		}
 		return location
 	}
 	location.S3 = s3Location(export)
@@ -44,6 +47,9 @@ func childLocation(child *raczylocomv1.ClusterImage, export *raczylocomv1.Cluste
 		if location.S3 == nil {
 			location.S3 = s3Location(export)
 		}
+	}
+	if location.Target == shared.STORAGE_FILE {
+		location.ClaimName = child.Spec.ClaimName
 	}
 	return location
 }
@@ -170,7 +176,7 @@ func (r *ClusterImageExportReconciler) recordStatus(ctx context.Context, export 
 
 func sameBackupSet(a, b *raczylocomv1.ClusterImageExport) bool {
 	first, second := exportLocation(a), exportLocation(b)
-	if first.Target != second.Target || first.BasePath != second.BasePath {
+	if first.Target != second.Target || first.BasePath != second.BasePath || first.ClaimName != second.ClaimName {
 		return false
 	}
 	return first.S3 == nil || first.S3.Bucket == second.S3.Bucket

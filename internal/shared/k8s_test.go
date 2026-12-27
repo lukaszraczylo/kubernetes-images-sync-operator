@@ -132,8 +132,8 @@ func (s *K8sTestSuite) TestProcessContainerName() {
 			name:          "private registry with port",
 			scenario:      ScenarioGood,
 			input:         "myregistry.local:5000/myimage:v1",
-			expectedImage: "myregistry.local",
-			expectedTag:   "5000/myimage:v1", // This is the current behavior
+			expectedImage: "myregistry.local:5000/myimage",
+			expectedTag:   "v1", // This is the current behavior
 			expectedSha:   "",
 			expectError:   false,
 		},
@@ -905,7 +905,9 @@ func (s *K8sTestSuite) TestProcessContainer() {
 		containersList := &ContainersList{}
 		err := processContainer(ctx, "@@@invalid@@@", "default", containersList)
 
-		assert.Error(s.T(), err)
+		require.NoError(s.T(), err)
+		assert.Empty(s.T(), containersList.Containers)
+		assert.Equal(s.T(), []string{"@@@invalid@@@"}, containersList.Skipped)
 	})
 }
 
@@ -1210,8 +1212,8 @@ func (s *K8sTestSuite) TestListAndProcessResources() {
 	s.Run("unsupported list type", func() {
 		fakeClient := s.newFakeClient()
 		containersList := &ContainersList{}
-		// Pass an unsupported list type (corev1.PodList is not handled)
-		err := ListAndProcessResources[*DeploymentWrapper](ctx, fakeClient, &corev1.PodList{}, containersList)
+		// Pass an unsupported list type (corev1.ServiceList is not handled)
+		err := ListAndProcessResources[*DeploymentWrapper](ctx, fakeClient, &corev1.ServiceList{}, containersList)
 
 		assert.Error(s.T(), err)
 		assert.Contains(s.T(), err.Error(), "unsupported list type")

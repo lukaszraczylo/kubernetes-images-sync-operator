@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5" // #nosec G501 - MD5 used for non-cryptographic unique identifiers only
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,7 +47,9 @@ func (r *ClusterImageExportReconciler) InjectPodAnnotations(annotations map[stri
 // +kubebuilder:rbac:groups=apps,resources=daemonsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;delete
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=create
 
 const clusterImageExportFinalizer = "raczylo.com/clusterimageexport-finalizer"
 
@@ -149,7 +152,7 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 		for _, image := range clusterImageExport.Spec.AdditionalImages {
 			img, err := shared.ProcessContainerName(image)
 			if err != nil {
-				l.Error(err, "unable to process additional image", "image", image)
+				fullImagesList.Skipped = append(fullImagesList.Skipped, image)
 				continue
 			}
 			fullImagesList.Containers = append(fullImagesList.Containers, img)
@@ -158,8 +161,9 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 
 	// Include creation timestamp in the hash to differentiate between exports with the same name
 	childName := func(image shared.Container) string {
+		name, tag, sha := image.Identity()
 		// #nosec G401 - MD5 used for non-cryptographic unique identifier generation, not security
-		return fmt.Sprintf("%x", md5.Sum([]byte(clusterImageExport.Name+image.Image+image.Tag+image.Sha+
+		return fmt.Sprintf("%x", md5.Sum([]byte(clusterImageExport.Name+name+tag+sha+
 			clusterImageExport.Annotations["export.raczylo.com/creation-timestamp"])))[:14]
 	}
 
@@ -178,6 +182,11 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 
 	// Update total image count and status
 	totalImages := len(names)
+	archives, clashes := claimedArchives(children)
+	warning := exportWarning(clusterImageExport, totalImages, fullImagesList.Skipped, clashes)
+	if warning != "" && warning != clusterImageExport.Status.Warning {
+		l.Info("Export warning", "export", clusterImageExport.Name, "warning", warning)
+	}
 	if err := r.updateStatusWithRetry(ctx, clusterImageExport, func(export *raczylocomv1.ClusterImageExport) error {
 		if export.Status.Progress == "" {
 			export.Status.Progress = shared.STATUS_PENDING
@@ -185,6 +194,14 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 		if export.Status.Progress == shared.STATUS_PENDING {
 			export.Status.Progress = shared.STATUS_RUNNING
 		}
+		// Without CompletedAt, so TTL and retention never count an empty export.
+		switch {
+		case totalImages == 0 && export.Status.Progress == shared.STATUS_RUNNING:
+			export.Status.Progress = shared.STATUS_FAILED
+		case totalImages > 0 && export.Status.TotalImages == 0 && export.Status.Progress == shared.STATUS_FAILED:
+			export.Status.Progress = shared.STATUS_RUNNING
+		}
+		export.Status.Warning = warning
 		export.Status.TotalImages = totalImages
 		return nil
 	}); err != nil {
@@ -192,6 +209,8 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{}, err
 	}
 
+	// The listing order varies, and the first of two equal names keeps the plain one.
+	slices.SortFunc(fullImagesList.Containers, func(a, b shared.Container) int { return strings.Compare(a.FullName, b.FullName) })
 	for _, image := range fullImagesList.Containers {
 		nameHash := childName(image)
 
@@ -246,6 +265,8 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 				JobAnnotations:   clusterImageExport.Spec.JobAnnotations,
 				ImagePullSecrets: clusterImageExport.Spec.ImagePullSecrets,
 				S3:               exportLocation(clusterImageExport).S3,
+				ClaimName:        exportLocation(clusterImageExport).ClaimName,
+				ArchiveName:      reserveArchive(archives, image.FullName),
 			},
 		}
 
@@ -403,6 +424,12 @@ func (r *ClusterImageExportReconciler) SetupWithManager(mgr ctrl.Manager) error 
 
 func (r *ClusterImageExportReconciler) listImagesInCluster(ctx context.Context, clusterImageExport *raczylocomv1.ClusterImageExport) (shared.ContainersList, error) {
 	containersList := shared.ContainersList{}
+	// Exports from older releases keep the image set that they had.
+	if clusterImageExport.Status.CleanupEligible {
+		if err := r.listStatefulSetsAndPods(ctx, &containersList); err != nil {
+			return shared.ContainersList{}, err
+		}
+	}
 	if err := shared.ListAndProcessResources[*shared.DeploymentWrapper](ctx, r.Client, &appsv1.DeploymentList{}, &containersList); err != nil {
 		return shared.ContainersList{}, err
 	}
@@ -436,6 +463,22 @@ func (r *ClusterImageExportReconciler) listImagesInCluster(ctx context.Context, 
 	// l.Info("List of containers in the cluster", "containers", containersList)
 
 	return containersList, nil
+}
+
+// listStatefulSetsAndPods reads StatefulSets uncached: a cached list blocks
+// forever under a ClusterRole of an earlier release.
+func (r *ClusterImageExportReconciler) listStatefulSetsAndPods(ctx context.Context, containersList *shared.ContainersList) error {
+	reader := client.Reader(r.Client)
+	if r.apiReader != nil {
+		reader = r.apiReader
+	}
+	err := shared.ListAndProcessResources[*shared.StatefulSetWrapper](ctx, reader, &appsv1.StatefulSetList{}, containersList)
+	if errors.IsForbidden(err) {
+		log.FromContext(ctx).Info("StatefulSet images are not exported: update the operator ClusterRole", "reason", err.Error())
+	} else if err != nil {
+		return err
+	}
+	return shared.ListAndProcessResources[*shared.PodWrapper](ctx, r.Client, &corev1.PodList{}, containersList)
 }
 
 func (r *ClusterImageExportReconciler) handleDeletion(ctx context.Context, clusterImageExport *raczylocomv1.ClusterImageExport) (ctrl.Result, error) {
@@ -502,8 +545,11 @@ func (r *ClusterImageExportReconciler) deleteAssociatedClusterImages(ctx context
 
 // createCleanupJob accepts an existing Job of this export. Another Job under the
 // same name does not count, so ours then gets a generated name.
-func (r *ClusterImageExportReconciler) createCleanupJob(ctx context.Context, job *batchv1.Job) error {
+func (r *ClusterImageExportReconciler) createCleanupJob(ctx context.Context, job *batchv1.Job, credentials s3Credentials) error {
 	err := r.Create(ctx, job)
+	if err == nil {
+		return credentials.createSecret(ctx, r.Client, job)
+	}
 	if !errors.IsAlreadyExists(err) {
 		return err
 	}
@@ -512,19 +558,25 @@ func (r *ClusterImageExportReconciler) createCleanupJob(ctx context.Context, job
 		return fmt.Errorf("failed to get the existing cleanup job: %w", err)
 	}
 	if existing.Annotations[exportUIDAnnotation] == job.Annotations[exportUIDAnnotation] {
-		return nil
+		return credentials.createSecret(ctx, r.Client, existing)
 	}
 	job.GenerateName, job.Name, job.ResourceVersion = job.Name+"-", "", ""
-	return r.Create(ctx, job)
+	if err := r.Create(ctx, job); err != nil {
+		return err
+	}
+	return credentials.createSecret(ctx, r.Client, job)
 }
 
 // cleanupCommand removes one location with the credentials of the current spec.
-func cleanupCommand(export *raczylocomv1.ClusterImageExport, location raczylocomv1.StorageLocation) string {
-	directory := shared.ShellQuote(exportDirectory(location, export.Name))
+func cleanupCommand(export *raczylocomv1.ClusterImageExport, location raczylocomv1.StorageLocation, s3 raczylocomv1.ClusterImageStorageS3, claimMount string) string {
+	target := exportDirectory(location, export.Name)
+	if claimMount != "" {
+		target = claimPath(claimMount, location.BasePath+"/"+export.Name) + "/"
+	}
+	directory := shared.ShellQuote(target)
 	if location.S3 == nil {
 		return "./worker cleanup -- " + directory
 	}
-	s3 := export.Spec.Storage.S3
 	s3.Endpoint = location.S3.Endpoint
 	params := shared.SetupS3Params(s3)
 	// AWS_REGION is set only for a current S3 target, and only to its region.
@@ -554,9 +606,22 @@ func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, cluste
 	if len(locations) == 0 {
 		return nil
 	}
+	credentials := s3Credentials{config: clusterImageExport.Spec.Storage.S3}
+	if slices.ContainsFunc(locations, func(l raczylocomv1.StorageLocation) bool { return l.S3 != nil }) {
+		credentials, err = newS3Credentials(ctx, r.Client, credentials.config, clusterImageExport.Namespace, cleanupJobName(clusterImageExport))
+		if err != nil {
+			return err
+		}
+	}
 	defaultCommands := make([]string, 0, len(locations))
+	var claims []shared.ClaimMount
+	mounts := map[string]string{}
 	for _, location := range locations {
-		defaultCommands = append(defaultCommands, cleanupCommand(clusterImageExport, location))
+		if claim := location.ClaimName; claim != "" && mounts[claim] == "" {
+			mounts[claim] = fmt.Sprintf("%s-%d", claimRoot, len(claims))
+			claims = append(claims, shared.ClaimMount{ClaimName: claim, Path: mounts[claim]})
+		}
+		defaultCommands = append(defaultCommands, cleanupCommand(clusterImageExport, location, credentials.config, mounts[location.ClaimName]))
 	}
 	// One failed location must not skip the others.
 	if len(defaultCommands) > 1 {
@@ -582,6 +647,8 @@ func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, cluste
 		mergedAnnotations[k] = v
 	}
 
+	// It holds the whole spec, S3 keys included.
+	delete(mergedAnnotations, corev1.LastAppliedConfigAnnotation)
 	mergedAnnotations[exportUIDAnnotation] = string(clusterImageExport.UID)
 
 	reader := r.apiReader
@@ -603,12 +670,13 @@ func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, cluste
 		ImagePullSecrets:        clusterImageExport.Spec.ImagePullSecrets,
 		BackoffLimit:            &backoffLimit,
 		TTLSecondsAfterFinished: &ttlSecondsAfterFinished,
-		EnvVars:                 regionEnv(exportLocation(clusterImageExport).S3),
+		EnvVars:                 append(regionEnv(exportLocation(clusterImageExport).S3), credentials.env...),
+		Claims:                  claims,
 	}
 
 	cleanupJob := shared.CreateJob(jobParams, func(raczylocomv1.ClusterImageExport) []string { return nil })
 
-	if err := r.createCleanupJob(ctx, cleanupJob); err != nil {
+	if err := r.createCleanupJob(ctx, cleanupJob, credentials); err != nil {
 		// Waiting cannot help: the namespace refuses new Jobs and cannot finish while the finalizer stays.
 		if errors.HasStatusCause(err, corev1.NamespaceTerminatingCause) {
 			for _, location := range locations {

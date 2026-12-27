@@ -85,7 +85,10 @@ func (s *ControllerTestSuite) TestBackupJob_HostileValuesStayInert() {
 			assert.True(s.T(), strings.HasSuffix(worker[len(worker)-1], ".tar"))
 			assert.Contains(s.T(), worker[len(worker)-1], value+"/"+value+"/")
 			if target == shared.STORAGE_S3 {
-				assert.Contains(s.T(), worker, "--aws_secret_access_key="+value)
+				secrets := s.listSecrets(c)
+				require.Len(s.T(), secrets, 1)
+				assert.Equal(s.T(), value, secrets[0].StringData[secretKeyEnv])
+				assert.NotContains(s.T(), worker, "--aws_secret_access_key="+value)
 				assert.Contains(s.T(), worker, "--endpoint_url="+value)
 			}
 		}
