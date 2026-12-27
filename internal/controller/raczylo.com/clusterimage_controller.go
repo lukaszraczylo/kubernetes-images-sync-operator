@@ -352,25 +352,30 @@ func (r *ClusterImageReconciler) cleanupJobAndPods(ctx context.Context, job *v1b
 func (r *ClusterImageReconciler) createBackupJob(ctx context.Context, clusterImage *raczylocomv1.ClusterImage, clusterImageExport *raczylocomv1.ClusterImageExport) error {
 	normalisedImageName := shared.NormalizeImageName(clusterImage.Spec.FullName)
 
+	image := shared.ShellQuote(clusterImage.Spec.FullName)
+	archive := shared.ShellQuote("/tmp/" + normalisedImageName + ".tar")
+	target := clusterImage.Spec.ExportPath + "/" + clusterImage.Spec.ExportName + "/" + normalisedImageName + ".tar"
+
+	// "--" stops a value that starts with "-" from being read as an option.
 	defaultCommands := []string{
-		"podman pull " + clusterImage.Spec.FullName,
-		"podman save --quiet -o /tmp/" + normalisedImageName + ".tar " + clusterImage.Spec.FullName,
+		"podman pull -- " + image,
+		"podman save --quiet -o " + archive + " -- " + image,
 	}
 
 	switch clusterImage.Spec.Storage {
 	case shared.STORAGE_S3:
 		s3Params := shared.SetupS3Params(clusterImageExport.Spec.Storage.S3)
 		additionalCommands := []string{
-			"./worker export " + strings.Join(s3Params, " ") + " '/tmp/" + normalisedImageName + ".tar' " + "'s3://" + clusterImageExport.Spec.Storage.S3.Bucket + clusterImage.Spec.ExportPath + "/" + clusterImage.Spec.ExportName + "/" + normalisedImageName + ".tar'",
+			"./worker export " + strings.Join(s3Params, " ") + " -- " + archive + " " + shared.ShellQuote("s3://"+clusterImageExport.Spec.Storage.S3.Bucket+target),
 		}
 		defaultCommands = append(defaultCommands, additionalCommands...)
 	case shared.STORAGE_FILE:
 		additionalCommands := []string{
-			"./worker export '/tmp/" + normalisedImageName + ".tar' '" + clusterImage.Spec.ExportPath + "/" + clusterImage.Spec.ExportName + "/" + normalisedImageName + ".tar'",
+			"./worker export -- " + archive + " " + shared.ShellQuote(target),
 		}
 		defaultCommands = append(defaultCommands, additionalCommands...)
 	}
-	defaultCommands = append(defaultCommands, "rm -f /tmp/"+normalisedImageName+".tar")
+	defaultCommands = append(defaultCommands, "rm -f "+archive)
 
 	// Merge annotations from different sources
 	mergedAnnotations := make(map[string]string)

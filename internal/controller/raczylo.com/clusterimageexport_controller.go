@@ -456,12 +456,12 @@ func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, cluste
 	case shared.STORAGE_S3:
 		s3Params := shared.SetupS3Params(clusterImageExport.Spec.Storage.S3)
 		additionalCommands := []string{
-			"./worker cleanup " + strings.Join(s3Params, " ") + " 's3://" + clusterImageExport.Spec.Storage.S3.Bucket + clusterImageExport.Spec.BasePath + "/" + clusterImageExport.Name + "/'",
+			"./worker cleanup " + strings.Join(s3Params, " ") + " -- " + shared.ShellQuote("s3://"+clusterImageExport.Spec.Storage.S3.Bucket+clusterImageExport.Spec.BasePath+"/"+clusterImageExport.Name+"/"),
 		}
 		defaultCommands = append(defaultCommands, additionalCommands...)
 	case shared.STORAGE_FILE:
 		additionalCommands := []string{
-			"./worker cleanup '" + clusterImageExport.Spec.BasePath + "/" + clusterImageExport.Name + "/'",
+			"./worker cleanup -- " + shared.ShellQuote(clusterImageExport.Spec.BasePath+"/"+clusterImageExport.Name+"/"),
 		}
 		defaultCommands = append(defaultCommands, additionalCommands...)
 	}

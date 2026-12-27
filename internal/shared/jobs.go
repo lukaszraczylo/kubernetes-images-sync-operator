@@ -48,6 +48,9 @@ func CreateJob[T any](params JobParams, setupFunc func(T) []string) *batchv1.Job
 		}
 	}
 
+	// The kubelet expands $(VAR) in args, even inside shell quotes; $$ is a literal $.
+	script := strings.ReplaceAll(strings.Join(params.Commands, " && "), "$", "$$")
+
 	serviceAccount := params.ServiceAccount
 	if serviceAccount == "" {
 		serviceAccount = os.Getenv("POD_SERVICE_ACCOUNT")
@@ -84,7 +87,7 @@ func CreateJob[T any](params JobParams, setupFunc func(T) []string) *batchv1.Job
 							Image:        params.Image,
 							TTY:          true,
 							Command:      []string{},
-							Args:         []string{"/bin/bash", "-c", strings.Join(params.Commands, " && ")},
+							Args:         []string{"/bin/bash", "-c", script},
 							VolumeMounts: volumeMounts,
 							Env:          params.EnvVars,
 							SecurityContext: &corev1.SecurityContext{
@@ -105,17 +108,17 @@ func SetupS3Params(s3Config raczylocomv1.ClusterImageStorageS3) []string {
 		if s3Config.RoleARN != "" {
 			// Use specific role
 			params = append(params, "--use_role")
-			params = append(params, fmt.Sprintf("--role_name='%s'", s3Config.RoleARN))
+			params = append(params, "--role_name="+ShellQuote(s3Config.RoleARN))
 		} else {
 			// Use current role from Kubernetes service account
 			params = append(params, "--use_current_role")
 		}
 	} else {
-		params = append(params, fmt.Sprintf("--aws_access_key_id='%s'", s3Config.AccessKey))
-		params = append(params, fmt.Sprintf("--aws_secret_access_key='%s'", s3Config.SecretKey))
+		params = append(params, "--aws_access_key_id="+ShellQuote(s3Config.AccessKey))
+		params = append(params, "--aws_secret_access_key="+ShellQuote(s3Config.SecretKey))
 	}
 	if s3Config.Endpoint != "" {
-		params = append(params, fmt.Sprintf("--endpoint_url='%s'", s3Config.Endpoint))
+		params = append(params, "--endpoint_url="+ShellQuote(s3Config.Endpoint))
 	}
 	// Region is now handled via environment variables
 	return params
