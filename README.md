@@ -160,6 +160,18 @@ spec:
     maxFailed: 1
 ```
 
+## Upgrade notes
+
+Read these before you upgrade from a release that does not have this section.
+
+* **TTL and retention can now delete exports.** Earlier chart CRDs did not have `ttlDaysAfterFinished`, `retention` or `status.completedAt`, so the API server removed them. The settings take effect when you apply your manifests again. A deleted export also deletes its images in storage.
+* **One export does not skip images of another export.** Each export now writes a complete copy, so storage use can grow.
+* **A change of destination exports the images again.** See [Changing the destination](#changing-the-destination).
+* **A `FILE` `basePath` that starts with `s3://` is a local path.** The worker does not send it to S3.
+* **The operator ignores a `ClusterImage` that its export does not own.** A `ClusterImage` that you created by hand does not get a backup Job and does not change the export status.
+* **`RETRYING` images now get a new Job.** Images that already are `FAILED` stay `FAILED`.
+* **A namespace deletion can leave data in storage.** A terminating namespace does not accept a cleanup Job. The operator then removes the finalizer and logs each directory that you must delete by hand. To delete the data, delete the `ClusterImageExport` objects first and wait for the cleanup Jobs to finish.
+
 ## Worth knowing
 
 * If you provide roleARN, you also need to set the useRole to true.
