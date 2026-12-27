@@ -10,6 +10,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -95,6 +96,16 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 		if err := r.Update(ctx, clusterImageExport); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+
+	replaced, err := r.syncClusterImages(ctx, clusterImageExport)
+	if err != nil {
+		l.Error(err, "unable to sync ClusterImages with the export spec")
+		return ctrl.Result{}, err
+	}
+	if replaced {
+		// Creation waits for the next pass, so the cache no longer counts the deleted children.
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 
 	// Proceed with reconciliation logic
@@ -255,6 +266,54 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 
 	return ctrl.Result{RequeueAfter: time.Second * 30}, nil
+}
+
+// syncClusterImages applies the export spec to existing children and reports
+// whether any child was deleted to be exported again.
+func (r *ClusterImageExportReconciler) syncClusterImages(ctx context.Context, export *raczylocomv1.ClusterImageExport) (bool, error) {
+	children := &raczylocomv1.ClusterImageList{}
+	if err := r.List(ctx, children, client.InNamespace(export.Namespace),
+		client.MatchingFields{shared.FIELD_EXPORT_NAME: export.Name}); err != nil {
+		return false, fmt.Errorf("failed to list ClusterImages: %w", err)
+	}
+
+	replaced := false
+	for _, child := range children.Items {
+		moved := child.Spec.Storage != export.Spec.Storage.StorageTarget || child.Spec.ExportPath != export.Spec.BasePath
+		if moved {
+			// A running job holds a parallelism slot that only its own completion releases.
+			if child.Status.Progress == shared.STATUS_RUNNING || child.Status.Progress == shared.STATUS_RETRYING {
+				continue
+			}
+			unchanged := client.Preconditions{UID: &child.UID, ResourceVersion: &child.ResourceVersion}
+			if err := r.Delete(ctx, &child, unchanged); client.IgnoreNotFound(err) != nil {
+				return false, fmt.Errorf("failed to delete stale ClusterImage %s: %w", child.Name, err)
+			}
+			replaced = true
+			continue
+		}
+
+		if equality.Semantic.DeepEqual(child.Spec.JobAnnotations, export.Spec.JobAnnotations) &&
+			equality.Semantic.DeepEqual(child.Spec.ImagePullSecrets, export.Spec.ImagePullSecrets) {
+			continue
+		}
+		child.Spec.JobAnnotations = export.Spec.JobAnnotations
+		child.Spec.ImagePullSecrets = export.Spec.ImagePullSecrets
+		if err := r.Update(ctx, &child); client.IgnoreNotFound(err) != nil {
+			return false, fmt.Errorf("failed to update ClusterImage %s: %w", child.Name, err)
+		}
+	}
+
+	if !replaced {
+		return false, nil
+	}
+	// A stale CompletedAt would let TTL or retention delete the export mid re-export.
+	return true, r.updateStatusWithRetry(ctx, export, func(latest *raczylocomv1.ClusterImageExport) error {
+		latest.Status.Progress = shared.STATUS_RUNNING
+		latest.Status.CompletedImages = 0
+		latest.Status.CompletedAt = nil
+		return nil
+	})
 }
 
 // updateStatusWithRetry attempts to update the status of a ClusterImageExport with retries
