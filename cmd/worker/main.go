@@ -239,15 +239,94 @@ func uploadToS3(source, destination string) error {
 
 	fmt.Printf("Uploading %s to s3://%s/%s\n", source, bucket, key)
 
-	_, err = client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: aws.String(bucket),
-		Key:    aws.String(key),
-		Body:   file,
-	})
+	info, err := file.Stat()
 	if err != nil {
-		return fmt.Errorf("failed to upload to S3: %w", err)
+		return fmt.Errorf("failed to stat source file: %w", err)
 	}
 
+	return uploadFile(ctx, client, bucket, key, file, info.Size(), maxPutSize(info.Size()))
+}
+
+// maxPutSize is the single PUT limit of S3, or a part size that fits a larger file in the part limit.
+func maxPutSize(size int64) int64 {
+	const (
+		putLimit  = 5 << 30
+		partSize  = 512 << 20
+		partLimit = 10000
+	)
+	if size <= putLimit {
+		return putLimit
+	}
+	return max(partSize, (size+partLimit-1)/partLimit)
+}
+
+// uploadFile sends content in one PUT, or in parts when it is larger than partSize.
+func uploadFile(ctx context.Context, client *s3.Client, bucket, key string, content io.ReaderAt, size, partSize int64) error {
+	if size <= partSize {
+		_, err := client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket: aws.String(bucket),
+			Key:    aws.String(key),
+			Body:   io.NewSectionReader(content, 0, size),
+		})
+		if err != nil {
+			return fmt.Errorf("failed to upload to S3: %w", err)
+		}
+		return nil
+	}
+
+	// S3 verifies the whole upload only when each request names the same checksum.
+	upload, err := client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+		Bucket:            aws.String(bucket),
+		Key:               aws.String(key),
+		ChecksumAlgorithm: types.ChecksumAlgorithmCrc32,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to start multipart upload: %w", err)
+	}
+
+	// Some S3-compatible servers omit these from the reply.
+	upload.Bucket, upload.Key = aws.String(bucket), aws.String(key)
+
+	if err := uploadParts(ctx, client, upload, content, size, partSize); err != nil {
+		if _, abortErr := client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
+			Bucket:   upload.Bucket,
+			Key:      upload.Key,
+			UploadId: upload.UploadId,
+		}); abortErr != nil {
+			fmt.Printf("Failed to abort multipart upload, parts stay in the bucket: %v\n", abortErr)
+		}
+		return err
+	}
+	return nil
+}
+
+func uploadParts(ctx context.Context, client *s3.Client, upload *s3.CreateMultipartUploadOutput, content io.ReaderAt, size, partSize int64) error {
+	var parts []types.CompletedPart
+	for offset := int64(0); offset < size; offset += partSize {
+		number := aws.Int32(int32(len(parts) + 1)) // #nosec G115 -- the part size keeps the count within 10000
+		part, err := client.UploadPart(ctx, &s3.UploadPartInput{
+			Bucket:     upload.Bucket,
+			Key:        upload.Key,
+			UploadId:   upload.UploadId,
+			PartNumber: number,
+			Body:       io.NewSectionReader(content, offset, min(partSize, size-offset)),
+
+			ChecksumAlgorithm: types.ChecksumAlgorithmCrc32,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to upload part %d: %w", *number, err)
+		}
+		parts = append(parts, types.CompletedPart{ETag: part.ETag, ChecksumCRC32: part.ChecksumCRC32, PartNumber: number})
+	}
+
+	if _, err := client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket:          upload.Bucket,
+		Key:             upload.Key,
+		UploadId:        upload.UploadId,
+		MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
+	}); err != nil {
+		return fmt.Errorf("failed to complete multipart upload: %w", err)
+	}
 	return nil
 }
 
