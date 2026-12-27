@@ -333,7 +333,7 @@ func deleteFromS3(destination string) error {
 				deleteObjects[j] = types.ObjectIdentifier{Key: aws.String(key)}
 			}
 
-			_, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+			out, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
 				Bucket: aws.String(bucket),
 				Delete: &types.Delete{
 					Objects: deleteObjects,
@@ -342,6 +342,11 @@ func deleteFromS3(destination string) error {
 			})
 			if err != nil {
 				return fmt.Errorf("failed to delete objects: %w", err)
+			}
+			// The call succeeds even when S3 refuses single keys.
+			if len(out.Errors) > 0 {
+				first := out.Errors[0]
+				return fmt.Errorf("%d objects not deleted, first %s: %s", len(out.Errors), aws.ToString(first.Key), aws.ToString(first.Message))
 			}
 
 			totalDeleted += len(batch)
