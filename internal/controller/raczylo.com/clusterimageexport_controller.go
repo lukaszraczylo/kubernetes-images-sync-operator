@@ -569,6 +569,18 @@ func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, cluste
 	cleanupJob := shared.CreateJob(jobParams, func(raczylocomv1.ClusterImageExport) []string { return nil })
 
 	if err := r.createCleanupJob(ctx, cleanupJob); err != nil {
+		// Waiting cannot help: the namespace refuses new Jobs and cannot finish while the finalizer stays.
+		if errors.HasStatusCause(err, corev1.NamespaceTerminatingCause) {
+			for _, location := range locations {
+				endpoint := ""
+				if location.S3 != nil {
+					endpoint = location.S3.Endpoint
+				}
+				l.Info("Namespace is terminating, so no cleanup Job can run. These images stay in storage; delete them by hand.",
+					"directory", exportDirectory(location, clusterImageExport.Name), "endpoint", endpoint)
+			}
+			return nil
+		}
 		l.Error(err, "Failed to create cleanup job")
 		return err
 	}

@@ -2,12 +2,14 @@ package raczylocom
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -34,7 +36,7 @@ func (s *ControllerTestSuite) jobs(c client.Client) []batchv1.Job {
 
 func (s *ControllerTestSuite) assertExportGone(c client.Client, export *raczylocomv1.ClusterImageExport) {
 	err := c.Get(s.ctx, client.ObjectKeyFromObject(export), &raczylocomv1.ClusterImageExport{})
-	assert.True(s.T(), errors.IsNotFound(err), "export must be gone, got %v", err)
+	assert.True(s.T(), apierrors.IsNotFound(err), "export must be gone, got %v", err)
 }
 
 // A cached read can return the export as it was before the finalizer removal.
@@ -62,7 +64,7 @@ func (s *ControllerTestSuite) TestClusterImageExport_FinalizerConflictKeepsClean
 		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 			if conflicts > 0 {
 				conflicts--
-				return errors.NewConflict(schema.GroupResource{}, obj.GetName(), nil)
+				return apierrors.NewConflict(schema.GroupResource{}, obj.GetName(), nil)
 			}
 			return c.Update(ctx, obj, opts...)
 		},
@@ -71,7 +73,7 @@ func (s *ControllerTestSuite) TestClusterImageExport_FinalizerConflictKeepsClean
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(export)}
 
 	_, err := r.Reconcile(s.ctx, req)
-	require.True(s.T(), errors.IsConflict(err))
+	require.True(s.T(), apierrors.IsConflict(err))
 	_, err = r.Reconcile(s.ctx, req)
 	require.NoError(s.T(), err)
 
@@ -159,4 +161,36 @@ func (s *ControllerTestSuite) TestClusterImageExport_OwnCleanupJobWithOtherArgsI
 
 	assert.Len(s.T(), s.jobs(c), 1)
 	s.assertExportGone(c, export)
+}
+
+func (s *ControllerTestSuite) TestClusterImageExport_DeletionWhenCleanupJobIsForbidden() {
+	terminating := apierrors.NewForbidden(schema.GroupResource{Group: "batch", Resource: "jobs"}, "cleanup", errors.New("namespace is being terminated"))
+	terminating.ErrStatus.Details.Causes = []metav1.StatusCause{{Type: corev1.NamespaceTerminatingCause}}
+	cases := map[string]struct {
+		err  error
+		gone bool
+	}{
+		"terminating namespace": {terminating, true},
+		"other refusal":         {apierrors.NewForbidden(schema.GroupResource{}, "cleanup", errors.New("quota")), false},
+	}
+	for name, tc := range cases {
+		s.Run(name, func() {
+			export := s.deletingExport("export")
+			c := interceptor.NewClient(s.newFakeClient(export).(client.WithWatch), interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if _, ok := obj.(*batchv1.Job); ok {
+						return tc.err
+					}
+					return c.Create(ctx, obj, opts...)
+				},
+			})
+			r := &ClusterImageExportReconciler{Client: c, Scheme: s.scheme}
+
+			_, err := r.Reconcile(s.ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(export)})
+			require.NoError(s.T(), err)
+
+			err = c.Get(s.ctx, client.ObjectKeyFromObject(export), &raczylocomv1.ClusterImageExport{})
+			assert.Equal(s.T(), tc.gone, apierrors.IsNotFound(err), "got %v", err)
+		})
+	}
 }
