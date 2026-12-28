@@ -125,6 +125,10 @@ type StorageLocation struct {
 // ClusterImageExportStatus defines the observed state of ClusterImageExport
 type ClusterImageExportStatus struct {
 	Progress string `json:"progress,omitempty"`
+	// Succeeded marks an export that completed without a failure at least once.
+	// Retention counts it as successful even when a later image fails.
+	// +kubebuilder:validation:Optional
+	Succeeded bool `json:"succeeded,omitempty"`
 	// Warning describes problems that the export does not fail on.
 	// +kubebuilder:validation:Optional
 	Warning string `json:"warning,omitempty"`

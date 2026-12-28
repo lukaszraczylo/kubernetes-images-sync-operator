@@ -5,6 +5,7 @@ import (
 	"crypto/md5" // #nosec G501
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -201,7 +202,7 @@ func (s *ControllerTestSuite) TestS3Export_OldRoleKeepsBackupsRunning() {
 	c := interceptor.NewClient(s.newFakeClient(export).(client.WithWatch), interceptor.Funcs{
 		Create: func(ctx context.Context, w client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			if _, ok := obj.(*corev1.Secret); ok {
-				return errors.NewForbidden(corev1.Resource("secrets"), obj.GetName(), nil)
+				return errors.NewForbidden(corev1.Resource("secrets"), obj.GetName(), fmt.Errorf(`User "x" cannot create resource "secrets"`))
 			}
 			return w.Create(ctx, obj, opts...)
 		},
@@ -316,4 +317,140 @@ func (s *ControllerTestSuite) TestExport_RegistryPortKeepsTheName() {
 
 func md5Name(value string) string {
 	return fmt.Sprintf("%x", md5.Sum([]byte(value)))[:14] // #nosec G401 - names only
+}
+
+// Jobs that someone else made must not take the slots of all exports.
+func (s *ControllerTestSuite) TestActiveJobs_IgnoreForgedJobs() {
+	owner := s.createClusterImage("real", "x")
+	owner.UID = "real-uid"
+	job := func(name, image string, uid types.UID, suspend bool) *batchv1.Job {
+		return &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Namespace: testNamespace, Labels: map[string]string{shared.LABEL_APP: "image-export"},
+				OwnerReferences: []metav1.OwnerReference{{Kind: "ClusterImage", Name: image, UID: uid, Controller: ptr.To(true)}},
+			},
+			Spec: batchv1.JobSpec{Suspend: ptr.To(suspend)},
+		}
+	}
+	c := s.newFakeClient(owner,
+		job("img-export-real", "real", "real-uid", false),
+		job("other-name", "real", "real-uid", false),
+		job("img-export-real2", "real", "real-uid", true),
+	)
+	r := &ClusterImageReconciler{Client: c, Scheme: s.scheme}
+	active, err := r.activeBackupJobs(s.ctx, s.createClusterImage("self", "x"))
+	require.NoError(s.T(), err)
+	assert.Equal(s.T(), 1, active)
+}
+
+func (s *ControllerTestSuite) TestS3Export_QuotaDoesNotExposeKeys() {
+	export := s.newExport("quota", s3Storage("", true))
+	c := interceptor.NewClient(s.newFakeClient(export).(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, w client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*corev1.Secret); ok {
+				return errors.NewForbidden(corev1.Resource("secrets"), obj.GetName(), fmt.Errorf("exceeded quota: q"))
+			}
+			return w.Create(ctx, obj, opts...)
+		},
+	})
+	child := s.startChild(c, export)
+	r := &ClusterImageReconciler{Client: c, Scheme: s.scheme}
+	_, err := r.Reconcile(s.ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(child)})
+	require.Error(s.T(), err)
+	jobs := &batchv1.JobList{}
+	require.NoError(s.T(), c.List(s.ctx, jobs))
+	assert.Empty(s.T(), jobs.Items)
+}
+
+// Other tools keep the whole spec in an annotation of their own.
+func (s *ControllerTestSuite) TestS3Export_AnnotationsWithKeysAreDropped() {
+	export := s.newExport("kapp", s3Storage("", true), func(e *raczylocomv1.ClusterImageExport) {
+		e.Annotations = map[string]string{"kapp.k14s.io/original": testSecretKey, "keep": "me"}
+	})
+	c := s.newFakeClient(export)
+	job := s.backupJob(c, s.startChild(c, export))
+	s.assertKeysHidden(job)
+	assert.Equal(s.T(), "me", job.Annotations["keep"])
+}
+
+func (s *ControllerTestSuite) TestExportWarning_IsBounded() {
+	long := "a@b@" + strings.Repeat("x", 1<<20)
+	warning := exportWarning(s.newExport("long"), 1, []string{long, long + "1", long + "2"}, nil)
+	assert.Less(s.T(), len(warning), 2048)
+}
+
+// "ngin" + "xlatest" and "nginx" + "latest" give one hash.
+func (s *ControllerTestSuite) TestExport_ChildNameCollision() {
+	export := s.newExport("hash", func(e *raczylocomv1.ClusterImageExport) {
+		e.Spec.AdditionalImages = []string{"ngin:xlatest", "nginx:latest"}
+	})
+	c := s.newFakeClient(export)
+	s.reconcileExport(c, export)
+	s.reconcileExport(c, export)
+
+	assert.Len(s.T(), s.listChildren(c), 2)
+	assert.Equal(s.T(), 2, s.getExport(c, export).Status.TotalImages)
+}
+
+func (s *ControllerTestSuite) TestUpgrade_OptedInFailedExportCompletes() {
+	export := s.upgradeExport("optin", shared.STATUS_RUNNING, func(e *raczylocomv1.ClusterImageExport) {
+		e.Annotations = map[string]string{autoCleanupAnnotation: "true"}
+		e.Spec.AdditionalImages = []string{"nginx:1"}
+	})
+	c := s.newFakeClient(export)
+	s.reconcileExport(c, export)
+	child := s.listChildren(c)[0]
+	child.Status.Progress = shared.STATUS_FAILED
+	require.NoError(s.T(), c.Status().Update(s.ctx, &child))
+	s.reconcileExport(c, export)
+
+	assert.NotNil(s.T(), s.getExport(c, export).Status.CompletedAt)
+}
+
+// On a claim, "team" and "/team/a" are nested directories.
+func (s *ControllerTestSuite) TestCleanup_RelativeClaimPathsOverlap() {
+	outer := raczylocomv1.StorageLocation{Target: shared.STORAGE_FILE, BasePath: "team", ClaimName: "c"}
+	inner := raczylocomv1.StorageLocation{Target: shared.STORAGE_FILE, BasePath: "/team/a", ClaimName: "c"}
+	assert.True(s.T(), overlaps(outer, inner, "a", "b"))
+}
+
+// A late image that fails must not move a good backup under maxFailed.
+func (s *ControllerTestSuite) TestRetention_SucceededExportIsNotAFailedOne() {
+	export := func(name string, age int, succeeded bool) *raczylocomv1.ClusterImageExport {
+		return s.upgradeExport(name, shared.STATUS_FAILED, func(e *raczylocomv1.ClusterImageExport) {
+			e.Spec.Retention = &raczylocomv1.RetentionPolicy{MaxSuccessful: ptr.To(int32(3)), MaxFailed: ptr.To(int32(0))}
+			e.Status.CleanupEligible = true
+			e.Status.Succeeded = succeeded
+			e.Status.CompletedAt = ptr.To(metav1.NewTime(time.Now().Add(-time.Duration(age) * time.Hour)))
+		})
+	}
+	good, bad := export("good", 2, true), export("bad", 1, false)
+	c := s.newFakeClient(good, bad)
+	r := &ClusterImageExportReconciler{Client: c, Scheme: s.scheme}
+	require.NoError(s.T(), r.cleanupByRetention(s.ctx, bad))
+
+	assert.True(s.T(), s.getExport(c, good).DeletionTimestamp.IsZero())
+	assert.False(s.T(), s.getExport(c, bad).DeletionTimestamp.IsZero())
+}
+
+// An earlier release ignored a basePath edit, so the upgrade must not act on it.
+func (s *ControllerTestSuite) TestUpgrade_EarlierEditDoesNotExportAgain() {
+	export := s.upgradeExport("edited", shared.STATUS_SUCCESS, func(e *raczylocomv1.ClusterImageExport) {
+		e.Spec.AdditionalImages = []string{"nginx:1"}
+	})
+	child := s.ownedChild("kept", shared.STATUS_SUCCESS, "nginx:1", export)
+	child.Spec.ExportPath = "/before-the-edit"
+	c := s.newFakeClient(export, child)
+	s.reconcileExport(c, export)
+	s.reconcileExport(c, export)
+	require.NoError(s.T(), c.Get(s.ctx, client.ObjectKeyFromObject(child), &raczylocomv1.ClusterImage{}))
+
+	// An edit after the upgrade still moves the images that are at the recorded location.
+	got := s.getExport(c, export)
+	current := s.ownedChild("moved", shared.STATUS_SUCCESS, "busybox:1", got)
+	require.NoError(s.T(), c.Create(s.ctx, current))
+	got.Spec.BasePath = "/after"
+	require.NoError(s.T(), c.Update(s.ctx, got))
+	s.reconcileExport(c, got)
+	assert.True(s.T(), errors.IsNotFound(c.Get(s.ctx, client.ObjectKeyFromObject(current), &raczylocomv1.ClusterImage{})))
 }

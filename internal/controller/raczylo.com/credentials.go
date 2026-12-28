@@ -65,7 +65,8 @@ func newS3Credentials(ctx context.Context, c client.Client, config raczylocomv1.
 		StringData: map[string]string{accessKeyEnv: config.AccessKey, secretKeyEnv: config.SecretKey},
 	}
 	err := c.Create(ctx, secret.DeepCopy(), client.DryRunAll)
-	if errors.IsForbidden(err) {
+	// Only a missing permission: a quota or a policy refusal must not expose the keys.
+	if errors.IsForbidden(err) && strings.Contains(err.Error(), `cannot create resource "secrets"`) {
 		log.FromContext(ctx).Info("The S3 keys stay visible in the Job spec: the operator cannot create Secrets, update its ClusterRole",
 			"reason", err.Error())
 		return result, nil
@@ -103,4 +104,18 @@ func (s s3Credentials) createSecret(ctx context.Context, c client.Client, job *b
 		return fmt.Errorf("failed to create the S3 credentials Secret: %w", err)
 	}
 	return nil
+}
+
+// dropKeyAnnotations removes annotations that hold an S3 key, for example the
+// copy of the whole spec that kubectl apply stores.
+func dropKeyAnnotations(annotations map[string]string, s3 raczylocomv1.ClusterImageStorageS3) {
+	delete(annotations, corev1.LastAppliedConfigAnnotation)
+	for name, value := range annotations {
+		for _, key := range []string{s3.AccessKey, s3.SecretKey} {
+			if key != "" && strings.Contains(value, key) {
+				delete(annotations, name)
+				break
+			}
+		}
+	}
 }

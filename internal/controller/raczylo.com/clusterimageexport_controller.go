@@ -160,11 +160,11 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 
 	// Include creation timestamp in the hash to differentiate between exports with the same name
-	childName := func(image shared.Container) string {
+	hashName := func(image shared.Container, separator string) string {
 		name, tag, sha := image.Identity()
 		// #nosec G401 - MD5 used for non-cryptographic unique identifier generation, not security
-		return fmt.Sprintf("%x", md5.Sum([]byte(clusterImageExport.Name+name+tag+sha+
-			clusterImageExport.Annotations["export.raczylo.com/creation-timestamp"])))[:14]
+		return fmt.Sprintf("%x", md5.Sum([]byte(strings.Join([]string{clusterImageExport.Name, name, tag, sha,
+			clusterImageExport.Annotations["export.raczylo.com/creation-timestamp"]}, separator))))[:14]
 	}
 
 	// Two list entries can share a child, and a child can outlive its workload.
@@ -172,6 +172,9 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// The listing order varies, and the first of two equal names keeps the plain one.
+	slices.SortFunc(fullImagesList.Containers, func(a, b shared.Container) int { return strings.Compare(a.FullName, b.FullName) })
+	childName := childNamer(children, hashName)
 	names := map[string]struct{}{}
 	for _, image := range fullImagesList.Containers {
 		names[childName(image)] = struct{}{}
@@ -209,8 +212,6 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{}, err
 	}
 
-	// The listing order varies, and the first of two equal names keeps the plain one.
-	slices.SortFunc(fullImagesList.Containers, func(a, b shared.Container) int { return strings.Compare(a.FullName, b.FullName) })
 	for _, image := range fullImagesList.Containers {
 		nameHash := childName(image)
 
@@ -228,7 +229,7 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 					return ctrl.Result{}, err
 				}
 				// Exports from older releases stop here, as before.
-				if !clusterImageExport.Status.CleanupEligible {
+				if !optedIn(clusterImageExport) {
 					return ctrl.Result{}, nil
 				}
 			}
@@ -307,6 +308,7 @@ func (r *ClusterImageExportReconciler) Reconcile(ctx context.Context, req ctrl.R
 				export.Status.Progress = shared.STATUS_FAILED
 			} else {
 				export.Status.Progress = shared.STATUS_SUCCESS
+				export.Status.Succeeded = true
 			}
 			// TTL and retention start here, so an export from an older release never gets it.
 			if export.Status.CompletedAt == nil && optedIn(export) {
@@ -352,7 +354,14 @@ func (r *ClusterImageExportReconciler) syncClusterImages(ctx context.Context, ex
 	replaced := false
 	current := exportLocation(export)
 	for _, child := range children {
-		if !equality.Semantic.DeepEqual(childLocation(&child, export), current) {
+		location := childLocation(&child, export)
+		if !equality.Semantic.DeepEqual(location, current) {
+			// An earlier release ignored edits: an older export moves only what it recorded.
+			if !export.Status.CleanupEligible && !slices.ContainsFunc(export.Status.PreviousLocations, func(previous raczylocomv1.StorageLocation) bool {
+				return equality.Semantic.DeepEqual(previous, location)
+			}) {
+				continue
+			}
 			// A running job holds a parallelism slot that only its own completion releases.
 			if child.Status.Progress == shared.STATUS_RUNNING || child.Status.Progress == shared.STATUS_RETRYING {
 				continue
@@ -386,6 +395,7 @@ func (r *ClusterImageExportReconciler) syncClusterImages(ctx context.Context, ex
 		latest.Status.Progress = shared.STATUS_RUNNING
 		latest.Status.CompletedImages = 0
 		latest.Status.CompletedAt = nil
+		latest.Status.Succeeded = false
 		return nil
 	})
 }
@@ -647,8 +657,7 @@ func (r *ClusterImageExportReconciler) runCleanupJob(ctx context.Context, cluste
 		mergedAnnotations[k] = v
 	}
 
-	// It holds the whole spec, S3 keys included.
-	delete(mergedAnnotations, corev1.LastAppliedConfigAnnotation)
+	dropKeyAnnotations(mergedAnnotations, clusterImageExport.Spec.Storage.S3)
 	mergedAnnotations[exportUIDAnnotation] = string(clusterImageExport.UID)
 
 	reader := r.apiReader
@@ -765,10 +774,11 @@ func (r *ClusterImageExportReconciler) cleanupByRetention(ctx context.Context, c
 			export.Status.Progress != shared.STATUS_FAILED {
 			continue
 		}
-		switch export.Status.Progress {
-		case shared.STATUS_SUCCESS:
+		// A late image that fails must not move a good backup under maxFailed.
+		switch {
+		case export.Status.Succeeded || export.Status.Progress == shared.STATUS_SUCCESS:
 			successfulExports = append(successfulExports, export)
-		case shared.STATUS_FAILED:
+		default:
 			failedExports = append(failedExports, export)
 		}
 	}

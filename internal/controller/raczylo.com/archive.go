@@ -56,11 +56,19 @@ func reserveArchive(claimed map[string]string, fullName string) string {
 	return name
 }
 
-const warningListLimit = 5
+const (
+	warningListLimit  = 5
+	warningValueLimit = 200 // bytes; a status that is too large stops the export
+)
 
 func limitedList(values []string) string {
 	slices.Sort(values)
 	values = slices.Compact(values)
+	for i, value := range values {
+		if len(value) > warningValueLimit {
+			values[i] = strings.ToValidUTF8(value[:warningValueLimit], "") + "..."
+		}
+	}
 	if len(values) > warningListLimit {
 		return fmt.Sprintf("%s and %d more", strings.Join(values[:warningListLimit], ", "), len(values)-warningListLimit)
 	}
@@ -85,4 +93,28 @@ func exportWarning(export *raczylocomv1.ClusterImageExport, total int, skipped, 
 			limitedList(clashes)+". Create a new export to keep both")
 	}
 	return strings.Join(warnings, "; ")
+}
+
+// childNamer gives each image its ClusterImage name. Earlier releases hash the
+// parts without a separator, so two images can give one hash. The second one
+// then gets a hash with separators.
+func childNamer(children []raczylocomv1.ClusterImage, hash func(shared.Container, string) string) func(shared.Container) string {
+	type identity struct{ image, tag, sha string }
+	of := func(image shared.Container) identity {
+		name, tag, sha := image.Identity()
+		return identity{name, tag, sha}
+	}
+	taken := map[string]identity{}
+	for i := range children {
+		spec := &children[i].Spec
+		taken[children[i].Name] = of(shared.Container{FullName: spec.FullName, Image: spec.Image, Tag: spec.Tag, Sha: spec.Sha})
+	}
+	return func(image shared.Container) string {
+		name := hash(image, "")
+		if owner, ok := taken[name]; ok && owner != of(image) {
+			name = hash(image, "\x00")
+		}
+		taken[name] = of(image)
+		return name
+	}
 }

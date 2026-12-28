@@ -288,6 +288,11 @@ spec:
                 type: array
               progress:
                 type: string
+              succeeded:
+                description: |-
+                  Succeeded marks an export that completed without a failure at least once.
+                  Retention counts it as successful even when a later image fails.
+                type: boolean
               totalImages:
                 description: Total number of images to be exported
                 type: integer

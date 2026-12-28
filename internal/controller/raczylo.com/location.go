@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	raczylocomv1 "github.com/lukaszraczylo/kubernetes-images-sync-operator/api/raczylo.com/v1"
@@ -92,6 +93,10 @@ func overlaps(a, b raczylocomv1.StorageLocation, aName, bName string) bool {
 		// S3 keys are literal; only file paths resolve "..".
 		if location.Target == shared.STORAGE_S3 {
 			return directory
+		}
+		// Jobs resolve a claim path from the mount, not from the worker's home.
+		if location.ClaimName != "" {
+			return strings.TrimSuffix(claimPath("/", location.BasePath+"/"+name), "/") + "/"
 		}
 		if !path.IsAbs(directory) {
 			directory = path.Join(workerHome, directory)
@@ -195,7 +200,8 @@ func (r *ClusterImageExportReconciler) recordDependents(ctx context.Context, exp
 		}
 	}
 	// Foreground deletion removes the children first, so any skipped image can be ours.
-	unknown := len(children) == 0 && export.Status.TotalImages > 0
+	deleting := controllerutil.ContainsFinalizer(export, metav1.FinalizerDeleteDependents)
+	unknown := (len(children) == 0 || deleting) && export.Status.TotalImages > 0
 	if len(held) == 0 && !unknown {
 		return nil
 	}

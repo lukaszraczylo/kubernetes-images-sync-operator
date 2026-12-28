@@ -419,9 +419,7 @@ func (r *ClusterImageReconciler) createBackupJob(ctx context.Context, clusterIma
 	for k, v := range clusterImage.Spec.JobAnnotations {
 		mergedAnnotations[k] = v
 	}
-
-	// It holds the whole spec, S3 keys included.
-	delete(mergedAnnotations, v1.LastAppliedConfigAnnotation)
+	dropKeyAnnotations(mergedAnnotations, clusterImageExport.Spec.Storage.S3)
 
 	serviceAccount, err := jobServiceAccount(ctx, r.uncached(), clusterImage.Namespace)
 	if err != nil {
@@ -652,6 +650,11 @@ func (r *ClusterImageReconciler) activeBackupJobs(ctx context.Context, self *rac
 		job := &jobs.Items[i]
 		owner := metav1.GetControllerOf(job)
 		if owner == nil || owner.Kind != "ClusterImage" || owner.UID == self.UID {
+			continue
+		}
+		// Anyone who can create Jobs can copy the label, so require the name the operator
+		// gives. Kubernetes removes a Job whose owner does not exist.
+		if job.Name != "img-export-"+owner.Name || ptr.Deref(job.Spec.Suspend, false) {
 			continue
 		}
 		if job.DeletionTimestamp.IsZero() && job.Status.Succeeded == 0 && job.Status.Failed == 0 {
