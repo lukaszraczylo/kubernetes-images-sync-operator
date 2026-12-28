@@ -10,8 +10,8 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.3
 	github.com/go-logr/logr v1.4.4
 	github.com/lukaszraczylo/oss-telemetry v0.2.9
-	github.com/onsi/ginkgo/v2 v2.40.2
-	github.com/onsi/gomega v1.47.4
+	github.com/onsi/ginkgo/v2 v2.40.3
+	github.com/onsi/gomega v1.47.5
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	k8s.io/api v0.37.4
@@ -40,7 +40,7 @@ require (
 	github.com/aws/smithy-go v1.32.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/blang/semver/v4 v4.0.0 // indirect
-	github.com/cenkalti/backoff/v7 v7.1.1 // indirect
+	github.com/cenkalti/backoff/v7 v7.1.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/emicklei/go-restful/v3 v3.14.0 // indirect
