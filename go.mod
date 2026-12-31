@@ -3,11 +3,11 @@ module github.com/lukaszraczylo/kubernetes-images-sync-operator
 go 1.26.7
 
 require (
-	github.com/aws/aws-sdk-go-v2 v1.51.2
-	github.com/aws/aws-sdk-go-v2/config v1.34.3
-	github.com/aws/aws-sdk-go-v2/credentials v1.22.3
-	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.3
-	github.com/aws/aws-sdk-go-v2/service/sts v1.57.3
+	github.com/aws/aws-sdk-go-v2 v1.51.3
+	github.com/aws/aws-sdk-go-v2/config v1.34.4
+	github.com/aws/aws-sdk-go-v2/credentials v1.22.4
+	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.4
+	github.com/aws/aws-sdk-go-v2/service/sts v1.57.4
 	github.com/go-logr/logr v1.4.4
 	github.com/lukaszraczylo/oss-telemetry v0.2.9
 	github.com/onsi/ginkgo/v2 v2.41.0
@@ -17,7 +17,7 @@ require (
 	k8s.io/api v0.37.4
 	k8s.io/apimachinery v0.37.4
 	k8s.io/client-go v0.37.4
-	k8s.io/utils v0.0.0-20261209134722-0fdc4ec4e9cd
+	k8s.io/utils v0.0.0-20261228143213-df350c747765
 	sigs.k8s.io/controller-runtime v0.25.3
 )
 
@@ -25,19 +25,19 @@ require (
 	cel.dev/expr v0.27.0 // indirect
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
-	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.8.2 // indirect
-	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.17 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.20 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.20 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.20 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.32 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.21 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.20 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.21.2 // indirect
-	github.com/aws/aws-sdk-go-v2/service/signin v1.16.3 // indirect
-	github.com/aws/aws-sdk-go-v2/service/sso v1.41.3 // indirect
-	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.3 // indirect
-	github.com/aws/smithy-go v1.33.0 // indirect
+	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.8.3 // indirect
+	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.18 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.21 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.21 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.21 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.33 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.22 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.21 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.21.3 // indirect
+	github.com/aws/aws-sdk-go-v2/service/signin v1.16.4 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sso v1.41.4 // indirect
+	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.4 // indirect
+	github.com/aws/smithy-go v1.33.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/blang/semver/v4 v4.0.0 // indirect
 	github.com/cenkalti/backoff/v7 v7.1.5 // indirect
@@ -51,9 +51,9 @@ require (
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-logr/zapr v1.3.0 // indirect
 	github.com/go-openapi/core/json v0.0.5 // indirect
-	github.com/go-openapi/go-yaml v0.0.8 // indirect
+	github.com/go-openapi/go-yaml v0.1.0 // indirect
 	github.com/go-openapi/jsonpointer v1.0.5 // indirect
-	github.com/go-openapi/jsonreference v1.0.4 // indirect
+	github.com/go-openapi/jsonreference v1.0.5 // indirect
 	github.com/go-openapi/swag v0.31.0 // indirect
 	github.com/go-openapi/swag/cmdutils v0.31.0 // indirect
 	github.com/go-openapi/swag/conv v0.31.0 // indirect
